@@ -119,12 +119,6 @@ in
         The Touch Bar display's USB configuration (`bConfigurationValue` of
         `05ac:8302`) is selected in userspace by the T2 Touch Bar daemon's
         attach service; enable {option}`services.t2-touchbar` for it.
-
-        The out-of-tree `apfs` driver was dropped (upstream deleted
-        `modules/apfs`). NixOS users who must mount the macOS APFS volumes can
-        add nixpkgs' own `config.boot.kernelPackages.apfs` to
-        {option}`boot.extraModulePackages` instead; like any filesystem driver
-        it is then autoloaded on mount, not force-loaded here.
       '';
     };
 
@@ -326,6 +320,38 @@ in
       };
     };
 
+    apfs = {
+      enable = lib.mkOption {
+        type = lib.types.bool;
+        default = lib.versionOlder config.boot.kernelPackages.kernel.version "7.3";
+        defaultText = lib.literalExpression ''config.boot.kernelPackages.kernel.version < "7.3"'';
+        description = ''
+          nixpkgs' out-of-tree `apfs` driver (linux-apfs-rw), for mounting the
+          internal macOS APFS volumes read-only. This replaces the vendored
+          `modules/apfs` upstream deleted; like any filesystem driver it is
+          autoloaded on mount rather than listed in
+          {option}`hardware.kait2en.loadModules`. The userspace tools are
+          `apfsprogs`, which the profiles install unconditionally.
+
+          Defaults on only below 7.3, because that is where it compiles: 7.3
+          removed the unused `bool excl` argument from
+          `inode_operations.create` while apfs 0.3.21 still defines
+          `apfs_create()` with it, so on 7.3 the build dies in modpost (nixpkgs
+          does not mark it broken, so nothing catches it at evaluation). In
+          practice that means it is on under {option}`hardware.kait2en.zfs`,
+          which pins 7.2, and off on the default 7.3 kernel. Setting it `true`
+          on 7.3 is rejected by an assertion rather than left to fail mid-build.
+        '';
+      };
+
+      package = lib.mkOption {
+        type = lib.types.package;
+        default = config.boot.kernelPackages.apfs;
+        defaultText = lib.literalExpression "config.boot.kernelPackages.apfs";
+        description = "The apfs module package, built against the running kernel.";
+      };
+    };
+
     extraKernelParams = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       default = [ ];
@@ -344,6 +370,18 @@ in
           load. Remove this option from your configuration.
         '';
       }
+      {
+        assertion = cfg.apfs.enable -> lib.versionOlder config.boot.kernelPackages.kernel.version "7.3";
+        message = ''
+          hardware.kait2en.apfs.enable is on, but the configured kernel is
+          ${config.boot.kernelPackages.kernel.version} and apfs does not build on the 7.3 series:
+          7.3 removed the `bool excl` argument from inode_operations.create and
+          apfs 0.3.21 still defines apfs_create() with it, so the build fails in
+          modpost. Either set hardware.kait2en.apfs.enable = false, or boot a 7.2
+          kernel (hardware.kait2en.zfs). The apfsprogs userspace tools are
+          kernel-independent and remain available either way.
+        '';
+      }
     ];
 
     # Boot the patched KaiT2en kernel so the out-of-tree modules build and load
@@ -356,7 +394,8 @@ in
       ++ lib.optional cfg.gpuRuntimePm.enable cfg.gpuRuntimePm.package
       ++ lib.optional cfg.wireless.enable cfg.wireless.package
       ++ lib.optional cfg.thunderbolt.enable cfg.thunderbolt.package
-      ++ lib.optional cfg.i915.enable cfg.i915.package;
+      ++ lib.optional cfg.i915.enable cfg.i915.package
+      ++ lib.optional cfg.apfs.enable cfg.apfs.package;
 
     # install-gpu-runtime-pm.sh's kait2en-gpu-runtime-pm.conf: GMUX must
     # provide the power callbacks before AMDGPU probes.
