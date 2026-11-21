@@ -24,14 +24,18 @@
 # helper (`enable-hybrid` writes power/control=auto, state in /run) and does
 # not survive a reboot, so `hybridAtBoot` (default on) applies that half
 # declaratively: a udev rule sets the AMD dGPU's power/control to `auto` on
-# add, and the iGPU (always pci-0000:00:02.0 on these Intel Macs) is tagged as
-# mutter's preferred primary render GPU so the desktop renders on the GPU that
-# scans out instead of reverse-PRIMEing every frame off the dGPU (~16 W at
-# idle for nothing). switcherooControl adds per-app PRIME offload on top
-# (GNOME's "Launch using Discrete Graphics Card" / `switcherooctl launch`).
-# The EFI gpu-power-prefs boot-GPU choice stays with the app's
-# enable-hybrid/use-discrete; turn hybridAtBoot off if you boot on the
-# discrete GPU.
+# add. switcherooControl adds per-app PRIME offload on top (GNOME's "Launch
+# using Discrete Graphics Card" / `switcherooctl launch`). Both are correct
+# whichever GPU you booted on, so hybridAtBoot is safe to leave on.
+#
+# It deliberately does NOT tag a render GPU for mutter. The boot GPU is a
+# per-boot choice (the EFI gpu-power-prefs variable, read at POST, owned by
+# the app's enable-hybrid/use-discrete) but a udev tag is static, so any tag
+# we ship is wrong on half the boots -- and pinning the iGPU on a machine
+# that booted discrete produces exactly the reverse-PRIME the tag meant to
+# avoid, since the panel is then muxed to the dGPU and mutter renders on a
+# GPU with no outputs. Mutter already chooses per boot ("selected primary
+# from builtin panel presence"), which is right either way.
 #
 # dgpu units: the app toggles four units via `systemctl enable/disable`. NixOS
 # owns unit files declaratively, so we define them natively (exact names +
@@ -111,9 +115,10 @@ in
         (hybrid mode) Declaratively apply at boot what the app's "Enable hybrid
         graphics" applies at runtime: allow the dGPU to autosuspend
         (`power/control=auto`, reaching D3cold via the gpu-runtime-pm amdgpu's
-        GMUX callbacks) and tag the iGPU as mutter's preferred primary render
-        GPU, plus switcherooControl for per-app PRIME offload. Disable if you
-        boot on the discrete GPU (gpu-power-prefs set to discrete).
+        GMUX callbacks), plus switcherooControl for per-app PRIME offload.
+
+        Safe to leave on whichever GPU you booted: both settings are correct
+        either way, and mutter is left to choose its own render GPU per boot.
       '';
     };
 
@@ -212,11 +217,7 @@ in
     })
 
     (lib.mkIf (cfg.mode == "hybrid" && cfg.hybridAtBoot) {
-      # The iGPU is matched by stable PCI path, not card index (which races);
-      # the mutter tag name is read by libmutter
-      # (udev_device_get_property "mutter-device-preferred-primary").
       services.udev.extraRules = ''
-        SUBSYSTEM=="drm", KERNEL=="card[0-9]*", ENV{ID_PATH}=="pci-0000:00:02.0", TAG+="mutter-device-preferred-primary"
         ACTION=="add", SUBSYSTEM=="pci", ATTR{vendor}=="0x1002", ATTR{class}=="0x030000", ATTR{power/control}="auto"
       '';
 
