@@ -258,7 +258,8 @@ Kernel changes are their own commit.
 
 **ZFS hold-back.** `nixpkgs-zfs` (flake input, pinned by rev) supplies the base
 kernel of `hardware.kait2en.zfs` (`nix/modules/kait2en-zfs`, `packages.kernel-zfs`,
-`check-macbookair9-1-zfs`): the newest series OpenZFS supports, 7.2.13 from
+`check-macbookair9-1-zfs`, `check-macbookpro16-1-zfs`): the newest series OpenZFS
+supports, 7.2.13 from
 31ecbaca, the last nixos-unstable before nixpkgs removed linux_7_2. Every sync,
 check whether the main nixpkgs' `zfs` still marks the selected series broken:
 
@@ -266,12 +267,16 @@ check whether the main nixpkgs' `zfs` still marks the selected series broken:
 nix eval --raw --impure --expr 'let p = (builtins.getFlake (toString ./.)).inputs.nixpkgs.legacyPackages.x86_64-linux; in "${p.zfs.version} broken-on-latest=${toString p.linuxPackages_latest.${p.zfs.kernelModuleAttribute}.meta.broken}"'
 ```
 
-Once it is not, delete the input, the module, `kernel-zfs` and the check
-system. Until then the runtime series must still apply to the held-back
-kernel. gpu-runtime-pm already does not (rebased onto 7.3), which the module
-asserts, and the reason the ZFS check uses the dGPU-less MacBookAir9,1. If
-wireless, thunderbolt or i915 stop applying too, the ZFS gate fails:
-re-evaluate the hold-back instead of patching around it.
+Once it is not, delete the input, the module, the `*-zfs` packages
+(`kernel-zfs`, `gpu-runtime-pm-zfs`) and the check systems. Until
+then the runtime series must still apply to the held-back kernel.
+gpu-runtime-pm does not apply as upstream ships it (rebased onto 7.3); the four
+entries that need it carry rebases in `patches/runtime/gpu-runtime-pm/7.2`,
+which `nix/pkgs/gpu-runtime-pm` resolves by `major.minor`. `gpu-runtime-pm-zfs`
+builds them and `check-macbookpro16-1-zfs` composes them, so a rebase that
+stops applying fails the gate. If wireless, thunderbolt or i915 stop applying
+too, the ZFS gate fails: re-evaluate the hold-back instead of patching around
+it.
 
 ### 8. Gate
 
@@ -281,8 +286,8 @@ just test              # nix flake check only checks the host system: on a Mac i
 ```
 
 The checks output is the complete gate: every package (both kernels included)
-and the four NixOS toplevels (three profiles, plus the MacBookAir9,1 on the ZFS
-kernel). Fix forward until green. Checks derive from
+and the five NixOS toplevels (three profiles, plus the MacBookAir9,1 and the
+MacBookPro16,1 on the ZFS kernel). Fix forward until green. Checks derive from
 the package set and `checkConfigurations` in `flake.nix` — new packages and
 profiles are gated automatically, but a new *profile* must be added to
 `checkConfigurations`. Every app packaged in pass A is gated the moment it is

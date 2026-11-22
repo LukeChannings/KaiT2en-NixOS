@@ -17,6 +17,25 @@
 # TRACE_INCLUDE_PATH is pointed at `.` as the script does, which the `M=`
 # build needs.
 #
+# Per-series rebases. Upstream's series targets whichever kernel Fedora stable
+# ships — currently 7.3, the series nix/pkgs/kernel selects. The ZFS variant
+# (nix/modules/kait2en-zfs) holds the kernel back to 7.2, where some of those
+# patches do not apply: 7.3 split `amdgpu_dm.c` into `amdgpu_dm_connector.c`,
+# `amdgpu_dm_backlight.c` and friends, and changed `smu_set_ac_dc`'s
+# signature. A couple are also 7.3-only workarounds that would misapply to
+# code 7.2 does not have.
+#
+# So each `series` entry is resolved against a directory named for the
+# kernel's `major.minor` before falling back to the top-level patch:
+#
+#   <major>.<minor>/<name>        a copy of <name> rebased onto that series
+#   <major>.<minor>/<name>.skip   <name> is not needed there; the file says why
+#
+# That lets a held-back series carry overrides for just the entries that need
+# them (see ../../../patches/runtime/gpu-runtime-pm/7.2/README.md). `series`
+# stays the single source of ordering either way, and a kernel bump that
+# resolves a divergence is a matter of deleting the override file.
+#
 # The patch dir is content-addressed on its own (builtins.path), so unrelated
 # repo edits do not rebuild the module.
 #
@@ -40,7 +59,18 @@ let
     lib.splitString "\n" (builtins.readFile (patchDir + "/series"))
   );
 
-  patches = map (name: "${patchDir}/${name}") series;
+  # Overrides for a held-back series live in `<major>.<minor>/`; anything
+  # without one there comes from the top-level series directory.
+  rebaseDir = lib.versions.majorMinor kernel.version;
+
+  overridePath = name: patchDir + "/${rebaseDir}/${name}";
+
+  skipped = lib.filter (name: builtins.pathExists (overridePath "${name}.skip")) series;
+
+  patches = map (
+    name:
+    if builtins.pathExists (overridePath name) then "${overridePath name}" else "${patchDir}/${name}"
+  ) (lib.subtractLists skipped series);
 
   inherit (kernel) modDirVersion;
   kernelBuildDir = "${kernel.dev}/lib/modules/${modDirVersion}/build";
@@ -72,6 +102,9 @@ stdenv.mkDerivation {
 
   patchPhase = ''
     runHook prePatch
+    for s in ${lib.escapeShellArgs skipped}; do
+      echo "skipping $s: not needed on ${rebaseDir} (see ${rebaseDir}/$s.skip)"
+    done
     flags=(-p1 --batch --fuzz=3 --no-backup-if-mismatch)
     for p in ${lib.escapeShellArgs patches}; do
       if patch "''${flags[@]}" --dry-run --forward < "$p" > /dev/null 2>&1; then
