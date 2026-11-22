@@ -1,0 +1,25 @@
+Not needed on 7.2: the patch restores pre-7.3 behaviour that 7.2 still has.
+
+The patch's own rationale is "Since Linux 7.3, DC exposes DRM format modifiers
+on GFX6-8", which Mesa before 26.3 cannot allocate with. 7.2 is before that
+change, so there is nothing to undo:
+
+  * `amdgpu_dm_plane_get_plane_modifiers()` already opens with `*mods = NULL;`
+    and `if (adev->family < AMDGPU_FAMILY_AI) return 0;` under the comment
+    "We have not hooked up any pre-GFX9 modifiers" — exactly what hunk 1 adds.
+  * The other two hunks only exist to compensate for hiding the modifiers on a
+    7.3 DC that takes tiling *only* from the modifier. 7.2's DC still reads the
+    tiling flags directly for pre-GFX9
+    (`amdgpu_dm_plane_fill_gfx8_tiling_info_from_flags(tiling_info, tiling_flags)`),
+    so neither the `adev->dc_enabled` conversion in
+    `amdgpu_display_framebuffer_init()` nor the `fb_modifiers_not_supported`
+    escape in `amdgpu_dm_plane_format_mod_supported()` has anything to do.
+
+Applying it anyway is actively wrong rather than redundant: hunk 1's context
+(`uint64_t size = 0, capacity = 128;`) also matches inside
+`amdgpu_dm_plane_helper_prepare_fb()` with fuzz, where `mods` does not exist,
+and the build fails with "'mods' undeclared".
+
+Delete this marker when the held-back series reaches 7.3 — at which point the
+whole directory goes, along with the patch itself once distributions ship
+Mesa 26.3.
