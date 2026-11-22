@@ -25,53 +25,53 @@
   imports = [ ./default.nix ];
 
   hardware.kait2en = {
-    enable = true;
-    firmware.enable = true;
+    enable = lib.mkDefault true;
+    firmware.enable = lib.mkDefault true;
     # install-wireless.sh: the patched Broadcom drivers on every T2 Mac (all
     # have Broadcom WLAN); they also carry the AWDL interface for t2-drop.
-    wireless.enable = true;
+    wireless.enable = lib.mkDefault true;
     # install-thunderbolt.sh: the patched thunderbolt driver on T2 Macs with a
     # Titan Ridge or Ice Lake NHI; this one has a Titan Ridge controller.
-    thunderbolt.enable = true;
+    thunderbolt.enable = lib.mkDefault true;
     # install-i915.sh: the patched i915 on MacBooks with an Intel GPU.
-    i915.enable = true;
+    i915.enable = lib.mkDefault true;
     # Generic installer branch. Upstream used to leave ASPM to the firmware
     # here (the Navi 14 dropped off the bus under load) and dropped that
     # exclusion with the board-matched UCLK patch of the gpu-runtime-pm series
     # (c5760b1).
-    amdgpuAspm = true;
+    amdgpuAspm = lib.mkDefault true;
     pcieAspm = "force";
     # install-apps.sh: t2-hybrid-gpu-control on this model, on top of the
     # gpu-runtime-pm amdgpu (GMUX runtime PM, Navi 14 UCLK cap).
-    gpuRuntimePm.enable = true;
-    gpuControl.mode = "hybrid";
+    gpuRuntimePm.enable = lib.mkDefault true;
+    gpuControl.mode = lib.mkDefault "hybrid";
     gpuControl.hybridAtBoot = lib.mkDefault true;
   };
 
-  services.t2-touchbar.enable = true;
-  services.kait2en-suspend.enable = true;
-  services.kait2en-rtc-sync.enable = true;
-  services.t2-ave.enable = true;
-  services.t2-touchid.enable = true;
-  services.t2-fan-control.enable = true;
-  services.t2-smc-control.enable = true;
-  services.t2-power-explorer.enable = true;
-  services.t2-power-tune.enable = true;
-  services.t2-zone-power.enable = true;
-  services.t2-force-click.enable = true;
+  services.t2-touchbar.enable = lib.mkDefault true;
+  services.kait2en-suspend.enable = lib.mkDefault true;
+  services.kait2en-rtc-sync.enable = lib.mkDefault true;
+  services.t2-ave.enable = lib.mkDefault true;
+  services.t2-touchid.enable = lib.mkDefault true;
+  services.t2-fan-control.enable = lib.mkDefault true;
+  services.t2-smc-control.enable = lib.mkDefault true;
+  services.t2-power-explorer.enable = lib.mkDefault true;
+  services.t2-power-tune.enable = lib.mkDefault true;
+  services.t2-zone-power.enable = lib.mkDefault true;
+  services.t2-force-click.enable = lib.mkDefault true;
 
-  services.t2-journal.enable = true;
-  services.t2-airshare.enable = true;
+  services.t2-journal.enable = lib.mkDefault true;
+  services.t2-airshare.enable = lib.mkDefault true;
   # install-apps.sh: on every T2 Mac. D-Bus activated, inert until used; its
   # AWDL interface comes from hardware.kait2en.wireless above.
-  services.t2-drop.enable = true;
-  services.t2-debug.enable = true;
+  services.t2-drop.enable = lib.mkDefault true;
+  services.t2-debug.enable = lib.mkDefault true;
   # install-apps.sh: every model with a keyboard backlight. Took over the idle
   # timeout from the Touch Bar daemon upstream.
-  services.t2-kbd-backlight.enable = true;
+  services.t2-kbd-backlight.enable = lib.mkDefault true;
 
   services.t2bce-audio-dsp = {
-    enable = true;
+    enable = lib.mkDefault true;
     model = "16_1";
   };
 
