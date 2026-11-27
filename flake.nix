@@ -18,7 +18,7 @@
     # final 7.2 release); only its base kernel is used. Pinned by rev so
     # `nix flake update` cannot move it past the removal. Drop it once
     # nixpkgs' zfs supports the series nix/pkgs/kernel selects.
-    nixpkgs-zfs.url = "github:nixos/nixpkgs/31ecbaca1bdefa45dffc409f0250bd8039ea0010";
+    nixpkgs-zfs.url = "github:nixos/nixpkgs/1d060086d60cb76a40cf37109f979d88a5bd6396";
 
     flake-parts.url = "github:hercules-ci/flake-parts";
     flake-parts.inputs.nixpkgs-lib.follows = "nixpkgs";
