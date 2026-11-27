@@ -383,15 +383,17 @@ in
       "pci=noaer"
       "mem_sleep_default=deep"
       "initcall_blacklist=cmos_init,magicmouse_driver_init"
+      # Asynchronous suspend is off for everyone again. Upstream briefly
+      # moved this into REMOVE_ARGS, on the grounds that the runtime wireless
+      # series let the BCM4377 and BCM4364 pass S3 async, and we matched that
+      # by keeping the argument only without hardware.kait2en.wireless. It did
+      # not hold on hardware and upstream added it back unconditionally
+      # (fd46d00), so the condition goes with it.
+      "pm_async=off"
     ]
-    # Upstream's REMOVE_ARGS now strips pm_async=off: with the runtime
-    # wireless series the BCM4377 and BCM4364 pass S3 with asynchronous
-    # suspend. The stock brcmfmac still refuses to suspend async (b53cacd),
-    # so a system without hardware.kait2en.wireless keeps the old argument.
     # (brcmfmac.p2pon=0 is gone for good, upstream a3b86a8: p2pon defaults
     # off, and the series fixed the "hp2p" capability match that turned it
     # on.)
-    ++ lib.optional (!cfg.wireless.enable) "pm_async=off"
     ++ lib.optional cfg.pciePortsCompat "pcie_ports=compat"
     ++ lib.optional (cfg.pcieAspm == "force") "pcie_aspm=force"
     ++ lib.optional (cfg.pcieAspm != "firmware") "pcie_aspm.policy=powersave"
