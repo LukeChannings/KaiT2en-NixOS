@@ -22,6 +22,23 @@
 #      with upstream's sandboxing kept verbatim.
 #   5. /etc/kait2en/touchbar.toml, the system default config (users override it
 #      with $XDG_CONFIG_HOME/kait2en-touchbar/config.toml).
+#   6. kait2en-touchbar-session@.service (system) +
+#      kait2en-touchbar-panel.service (user) + the polkit rule, all from
+#      upstream b0acfa7: the panel is switched per *session* now, not at boot.
+#
+# Upstream b0acfa7 moved the switch out of boot. Before it, the attach unit
+# was enabled on multi-user.target and the panel went to DRM configuration 2
+# for everyone, so a TTY or the GDM greeter faced a black Touch Bar. Now the
+# user daemon pulls in a per-session chain: kait2en-touchbar-panel.service
+# (user, `ConditionGroup=kait2en-touchbar`) starts and stops
+# kait2en-touchbar-session@$UID.service (system), which attaches on start and
+# detaches on stop, and dies with `user@$UID.service` so a logout always hands
+# the panel back to the firmware row. The user unit may call `systemctl
+# start/stop` on that one system unit because of the polkit rule, which is
+# the reason the rule exists. The attach unit stays, but only as the
+# udev-triggered path for boot and resume, gated on a session already being
+# active -- hence it is no longer `wantedBy` anything (upstream dropped its
+# `[Install]` section and install.sh now *disables* it).
 #
 # The keyboard backlight idle timeout moved to its own daemon
 # (services.t2-kbd-backlight, upstream 7f497a1), and `activity_backlight`
@@ -88,6 +105,10 @@ in
 
     services.udev.packages = [ cfg.package ];
 
+    # The session chain below is only authorised by the polkit rule, so the
+    # panel never switches without polkit running.
+    security.polkit.enable = true;
+
     # Touch Bar key injection needs /dev/uinput.
     boot.kernelModules = [ "uinput" ];
 
@@ -99,12 +120,26 @@ in
     environment.etc."kait2en/touchbar.toml".source =
       "${cfg.package}/share/kait2en-touchbar/touchbar.toml";
 
-    # Pulled in by the udev rule (SYSTEMD_WANTS) and enabled for boot.
+    # integration/polkit/50-kait2en-touchbar.rules verbatim: it names only unit
+    # names and the group, so nothing needs rewriting for the store. It is what
+    # lets the unprivileged panel unit start/stop the session unit below.
+    environment.etc."polkit-1/rules.d/50-kait2en-touchbar.rules".source =
+      ../../../apps/t2-touchbar/integration/polkit/50-kait2en-touchbar.rules;
+
+    # Pulled in by the udev rule (SYSTEMD_WANTS) when 05ac:8302 shows up in
+    # configuration 1, at boot and after resume. Deliberately not `wantedBy`
+    # anything: since upstream b0acfa7 the panel is only switched while a
+    # graphical session of a group member is running the daemon, which the
+    # ExecCondition checks -- otherwise TTY and GDM keep the firmware row.
     systemd.services.kait2en-touchbar-attach = {
       description = "Attach the Apple T2 Touch Bar display interface";
-      wantedBy = [ "multi-user.target" ];
       serviceConfig = {
         Type = "oneshot";
+        # Upstream also has `systemctl --global is-enabled
+        # kait2en-touchbar.service` here, which we drop as before: the unit
+        # only exists when the daemon is enabled. The glob is passed to
+        # systemctl as a unit pattern, not expanded by a shell.
+        ExecCondition = "${config.systemd.package}/bin/systemctl is-active --quiet kait2en-touchbar-session@*.service";
         ExecStart = "${lib.getExe cfg.package} --attach";
         TimeoutStartSec = 60;
         Restart = "on-failure";
@@ -112,15 +147,58 @@ in
       };
     };
 
+    # mirrors integration/systemd/system/kait2en-touchbar-session@.service.
+    # The instance is the UID; PartOf/Requisite on the user manager means a
+    # logout stops it, and ExecStop hands the panel back to the firmware row.
+    systemd.services."kait2en-touchbar-session@" = {
+      description = "Switch the Apple T2 Touch Bar to the display for user %i";
+      unitConfig = {
+        Requisite = "user@%i.service";
+        PartOf = "user@%i.service";
+      };
+      after = [ "user@%i.service" ];
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        ExecStart = "${lib.getExe cfg.package} --attach";
+        ExecStop = "${lib.getExe cfg.package} --detach";
+        TimeoutStartSec = 60;
+      };
+    };
+
+    # mirrors integration/systemd/user/kait2en-touchbar-panel.service. It sits
+    # outside the daemon's sandbox because a sandboxed user unit can only run
+    # one process, and it is the thing the polkit rule authorises.
+    systemd.user.services.kait2en-touchbar-panel = lib.mkIf cfg.enableUserService {
+      description = "T2 Touch Bar display for this session";
+      unitConfig = {
+        ConditionGroup = "kait2en-touchbar";
+        StopWhenUnneeded = true;
+      };
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        ExecStart = "${config.systemd.package}/bin/systemctl start --no-ask-password kait2en-touchbar-session@%U.service";
+        ExecStop = "${config.systemd.package}/bin/systemctl stop --no-ask-password kait2en-touchbar-session@%U.service";
+        TimeoutStartSec = 90;
+      };
+    };
+
     systemd.user.services.kait2en-touchbar = lib.mkIf cfg.enableUserService {
       description = "T2 Touch Bar";
-      after = [ "graphical-session.target" ];
+      after = [
+        "graphical-session.target"
+        "kait2en-touchbar-panel.service"
+      ];
+      requires = [ "kait2en-touchbar-panel.service" ];
       partOf = [ "graphical-session.target" ];
       wantedBy = [ "graphical-session.target" ];
       # `wpctl` for the volume level (systemd-run, for custom keys, is on the
       # default unit PATH).
       path = [ config.services.pipewire.wireplumber.package ];
       unitConfig = {
+        # GDM and users outside the group keep the native Touch Bar.
+        ConditionGroup = "kait2en-touchbar";
         StartLimitIntervalSec = 30;
         StartLimitBurst = 5;
       };
