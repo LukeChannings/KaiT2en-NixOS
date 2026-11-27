@@ -39,10 +39,6 @@ rustPlatform.buildRustPackage {
       name = "t2-drop-discover-failures.patch";
       path = ../../patches/nixos/t2-drop-discover-failures.patch;
     })
-    (builtins.path {
-      name = "t2-drop-airdrop-srv-name.patch";
-      path = ../../patches/nixos/t2-drop-airdrop-srv-name.patch;
-    })
   ];
 
   cargoLock.lockFile = ./Cargo.lock;
