@@ -58,6 +58,19 @@
     };
   };
 
+  # APFS userspace tools (mkapfs, apfsck). Kernel-independent — they work on
+  # the raw block device / an image — so they are useful for inspecting the
+  # macOS container even without the filesystem driver loaded.
+  #
+  # The matching kernel driver (nixpkgs' `config.boot.kernelPackages.apfs`) is
+  # deliberately NOT wired in here: it does not compile against the 7.3 series
+  # this profile boots. The 7.3 kernel dropped the unused `bool excl` argument
+  # from `inode_operations.create`, and apfs 0.3.21 still defines
+  # `apfs_create()` with it, so the module fails modpost. It builds fine on
+  # 7.2, i.e. under `hardware.kait2en.zfs`. See the `loadModules` description
+  # in ../modules/kait2en-kernel for the rest of the APFS story.
+  environment.systemPackages = [ pkgs.apfsprogs ];
+
   # linux-firmware blobs: amdgpu (Navi) on the dGPU models, plus assorted
   # platform firmware. hardware.kait2en.firmware only covers Wi-Fi/Bluetooth.
   hardware.enableRedistributableFirmware = lib.mkDefault true;
@@ -91,6 +104,20 @@
   boot.plymouth.enable = lib.mkDefault true;
   boot.plymouth.theme = lib.mkDefault "spinner";
   boot.kernelParams = [
+    # Reserve a 64 KiB region at a FIXED LOW address for t2sep's OOL DMA
+    # buffers, and point t2sep at it with `ool_phys=0x50000000` (see
+    # modules/t2sep/README.md). It must be SEP-reachable: the SEP's MDMA engine
+    # DMAs to the raw physical address and panics (:SEPD/MDMA:) on anything above
+    # its ~16 GiB reach, so we pin a low address rather than let the allocator
+    # choose -- `reserve_mem=` can't pin an address and its top-down placement
+    # landed at ~18 GiB on this 16 GiB machine and crashed the SEP (plan 34).
+    # 0x50000000 (1.25 GiB) sits inside a large System-RAM span on scrap
+    # (0x40400000-0x67503fff, verified via the e820 map), clear of the kernel
+    # (low) and initrd (high); t2sep refuses the region if it still overlaps
+    # usable RAM, so a wrong address fails safe instead of corrupting memory.
+    # Passive when t2sep is not loaded: the 64 KiB just stays out of the pool.
+    "memmap=64K$0x50000000"
+
     "quiet"
     "splash"
     "udev.log_level=3"

@@ -15,8 +15,12 @@
 #include <linux/fs.h>
 #include <linux/miscdevice.h>
 #include <linux/dma-mapping.h>
+#include <linux/io.h>
+#include <linux/iommu.h>
+#include <linux/delay.h>
 #include <linux/jiffies.h>
 #include <linux/ktime.h>
+#include <linux/mm.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/pci.h>
@@ -30,18 +34,24 @@
 
 #include "t2sep_mailbox.h"
 #include "t2sep_uapi.h"
+#include "t2sep_aks.h"	/* AKS v2 wire format (shared with tests/) */
 
 #define T2SEP_VENDOR_ID   0x106b
 #define T2SEP_DEVICE_ID   0x1802
 #define T2SEP_MAILBOX_BAR 4
-#define T2SEP_DMA_BITS    44
+#define T2SEP_DMA_BITS    32
 #define T2SEP_OOL_SIZE    SZ_16K
 
 #define T2SEP_CONTROL_ENDPOINT 0
 #define T2SEP_AKS_ENDPOINT     7
+#define T2SEP_SCRD_ENDPOINT    10
+#define T2SEP_OOL_SLOTS        2
 #define T2SEP_SET_OOL_IN       2
 #define T2SEP_SET_OOL_OUT      3
+#define T2SEP_OOL_TOTAL        (T2SEP_OOL_SLOTS * 2 * T2SEP_OOL_SIZE)
 #define T2SEP_CONTROL_TIMEOUT  5000
+#define T2SEP_PROBE_TIMEOUT    500
+#define T2SEP_PROBE_SETTLE_MS  250
 #define T2SEP_MAX_SKIPPED      32
 #define T2SEP_DISCOVERY_ENDPOINT 0xfd
 #define T2SEP_DISCOVERY_MAX      32
@@ -58,22 +68,8 @@
 #define T2SEP_TEST_QUERY         0x09
 #define T2SEP_TEST_SEQUENCE      1
 
-#define T2SEP_AKS_GET_CAPABILITIES 0x4d
-#define T2SEP_AKS_HEADER_VERSION   1
-#define T2SEP_AKS_HEADER_SIZE      0x48
-#define T2SEP_AKS_WIRE_HEADER_SIZE (sizeof(__le32) + T2SEP_AKS_HEADER_SIZE)
-#define T2SEP_AKS_CAP_REQUEST_SIZE 0x5c
-
-struct t2sep_aks_header {
-	u8 digest[16];
-	__le32 version;
-	__le64 usec_time;
-	__le32 flags;
-	__le64 clock_id;
-	u8 platform_data[0x20];
-} __packed;
-
-static_assert(sizeof(struct t2sep_aks_header) == T2SEP_AKS_HEADER_SIZE);
+/* AKS ep7 wire format (constants, struct, layout guards, request builder) is
+ * defined once in t2sep_aks.h so the host unit test can exercise it directly. */
 
 struct t2sep_discovery_entry {
 	u32 name;
@@ -81,6 +77,16 @@ struct t2sep_discovery_entry {
 	u8 endpoint;
 	u8 opcode;
 	bool valid;
+};
+
+struct t2sep_ool {
+	u8 endpoint;
+	void *in;
+	dma_addr_t in_dma;
+	void *out;
+	dma_addr_t out_dma;
+	bool in_registered;
+	bool out_registered;
 };
 
 struct t2sep_device {
@@ -103,29 +109,35 @@ struct t2sep_device {
 	u32 testing_reply_word2;
 	bool control_complete;
 	u32 control_result;
-	void *ool_in;
-	dma_addr_t ool_in_dma;
-	void *ool_out;
-	dma_addr_t ool_out_dma;
-	bool ool_in_registered;
-	bool ool_out_registered;
+	struct t2sep_ool ool[T2SEP_OOL_SLOTS];
+	bool ool_pool;
+	void *ool_pool_base;
+	phys_addr_t ool_pool_phys;
 	bool ool_dma_retained;
+	bool exchange_poisoned;
 	bool capabilities_complete;
 	u64 capabilities;
 	u16 capabilities_reply_length;
 	struct miscdevice miscdev;
 	bool miscdev_registered;
+	bool early_bme_msi;
+	int msi_vectors;
 };
 
 static bool register_ool;
 module_param(register_ool, bool, 0400);
 MODULE_PARM_DESC(register_ool,
-	"Register 16 KiB input/output buffers for AKS endpoint 7 (default: false)");
+	"Register 16 KiB input/output buffers for endpoints 7 and 10 (default: false)");
 
 static bool probe_capabilities;
 module_param(probe_capabilities, bool, 0400);
 MODULE_PARM_DESC(probe_capabilities,
 	"Issue one read-only AKS capability query after OOL registration (default: false)");
+
+static unsigned long long ool_phys;
+module_param(ool_phys, ullong, 0400);
+MODULE_PARM_DESC(ool_phys,
+	"Physical base of a pre-reserved, SEP-reachable OOL DMA region (reserve it out of RAM with memmap=64K$<addr>, addr below the SEP's MDMA reach). 0 (default): allocate a pinned low shared-RAM buffer instead.");
 
 static uint discovery_window_ms;
 module_param(discovery_window_ms, uint, 0400);
@@ -147,15 +159,15 @@ module_param(probe_control, bool, 0400);
 MODULE_PARM_DESC(probe_control,
 	"Issue Apple's side-effect-free endpoint-0 control NOP (default: false)");
 
-static uint ool_endpoint = T2SEP_AKS_ENDPOINT;
-module_param(ool_endpoint, uint, 0400);
-MODULE_PARM_DESC(ool_endpoint,
-	"SEP endpoint number to register the OOL buffers for and route /dev/t2sep "
-	"exchanges to (default: 7, the AppleKeyStore endpoint). The credential "
-	"endpoint 'scrd' uses a different, discovery-assigned number; load with "
-	"discovery_window_ms first and read the endpoints sysfs attribute to find "
-	"it, then set this. The wire format for the chosen endpoint is built in "
-	"user space; the driver keeps the bytes opaque, exactly as for AKS.");
+static bool early_busmaster_msi;
+module_param(early_busmaster_msi, bool, 0400);
+MODULE_PARM_DESC(early_busmaster_msi,
+	"Before observing, fully enable the SEP PCIe function like macOS does: set Bus-Master "
+	"and program the function MSI capability (pci_set_master + pci_alloc_irq_vectors). This "
+	"supplies the host-side function-enable (Bus-Master for upstream MemWr, MSI for the "
+	"advertisement doorbell) that every prior cold Linux test omitted (plan 15.6b). No IRQ "
+	"handler is attached and no DMA buffers are registered; intended with discovery_window_ms "
+	"for the passive advertise-trigger probe (default: false)");
 
 static void t2sep_record_discovery(struct t2sep_device *sep,
 				   const struct t2sep_message *message);
@@ -375,7 +387,7 @@ static void t2sep_discovery_work(struct work_struct *work)
 	mutex_unlock(&sep->discovery_lock);
 }
 
-static int t2sep_control(struct t2sep_device *sep, u8 opcode, u8 tag,
+static int t2sep_control(struct t2sep_device *sep, u8 endpoint_id, u8 opcode, u8 tag,
 			 dma_addr_t dma, size_t size, bool *posted)
 {
 	struct t2sep_message request = { };
@@ -389,13 +401,9 @@ static int t2sep_control(struct t2sep_device *sep, u8 opcode, u8 tag,
 	if (!IS_ALIGNED(dma, PAGE_SIZE) || dma >> T2SEP_DMA_BITS || size > U32_MAX)
 		return -ERANGE;
 
-	/*
-	 * The high byte of word[0] names the endpoint the OOL buffers are being
-	 * registered for. It is ool_endpoint, not necessarily AKS: the same
-	 * control dialogue registers buffers for the credential endpoint too.
-	 */
+	/* High byte names the endpoint receiving the registered buffers. */
 	request.word[0] = T2SEP_CONTROL_ENDPOINT | (tag << 8) |
-		(opcode << 16) | ((ool_endpoint & 0xff) << 24);
+		(opcode << 16) | (endpoint_id << 24);
 	request.word[1] = lower_32_bits(dma >> PAGE_SHIFT);
 	request.word[2] = size;
 
@@ -440,95 +448,220 @@ out_unlock:
 
 static void t2sep_free_ool(struct t2sep_device *sep)
 {
-	if (sep->ool_out)
-		dma_free_coherent(&sep->pdev->dev, T2SEP_OOL_SIZE,
-				  sep->ool_out, sep->ool_out_dma);
-	if (sep->ool_in)
-		dma_free_coherent(&sep->pdev->dev, T2SEP_OOL_SIZE,
-				  sep->ool_in, sep->ool_in_dma);
-	sep->ool_out = NULL;
-	sep->ool_in = NULL;
+	int i;
+
+	for (i = 0; i < T2SEP_OOL_SLOTS; i++) {
+		struct t2sep_ool *ool = &sep->ool[i];
+
+		/* Pool buffers are slices of the carveout; released with it. */
+		if (!sep->ool_pool) {
+			if (ool->out)
+				dma_free_coherent(&sep->pdev->dev, T2SEP_OOL_SIZE,
+						  ool->out, ool->out_dma);
+			if (ool->in)
+				dma_free_coherent(&sep->pdev->dev, T2SEP_OOL_SIZE,
+						  ool->in, ool->in_dma);
+		}
+		ool->out = NULL;
+		ool->in = NULL;
+	}
+}
+
+/*
+ * OOL DMA carveout.
+ *
+ * SET_OOL hands the SEP a host-physical page frame that its MDMA engine may DMA
+ * into until the next power cycle; there is no un-register command. So the pages
+ * we register must (a) stay out of the page allocator for good -- otherwise a
+ * late/stale SEP write lands in whatever reuses them -- and (b) sit at an
+ * address the SEP can actually reach: its MDMA only carries a low host address
+ * and faults ("SEP Panic: :SEPD/MDMA:") on anything above its reach (plan 34.E;
+ * decompiled/sepdump03_SEPD l.8098-8114), so the region must be below
+ * T2SEP_DMA_BITS (macOS registers low IOSlaveMemory for the same reason).
+ *
+ * The operator reserves such a region out of RAM at a fixed low address with
+ * `memmap=<size>$<addr>` and passes it as `ool_phys=<addr>`; we memremap() it
+ * here under an identity IOMMU domain (iommu=pt: the SEP is handed the raw
+ * physical address as its device address, plan 22.C). reserve_mem= is
+ * deliberately NOT used -- it cannot pin the address, and its top-down placement
+ * lands above the SEP's reach on >16 GiB machines and panics the SEP (plan 34).
+ * When ool_phys= is unset we fall back to a pinned low dma_alloc_coherent()
+ * buffer. x86 is DMA-coherent, so the write-back mapping needs no sync beyond
+ * the dma_wmb()/dma_rmb() fences around each exchange.
+ */
+static int t2sep_setup_ool_pool(struct t2sep_device *sep)
+{
+	struct device *dev = &sep->pdev->dev;
+	struct iommu_domain *domain;
+	phys_addr_t phys = ool_phys;
+
+	if (!phys) {
+		dev_info(dev,
+			 "no ool_phys= region; using pinned shared-RAM OOL buffers (reserve one with memmap=%uK$<addr> + ool_phys=<addr>, addr < %u GiB, for safe teardown)\n",
+			 T2SEP_OOL_TOTAL / SZ_1K, 1u << (T2SEP_DMA_BITS - 30));
+		return -ENODEV;
+	}
+	if (!IS_ALIGNED(phys, PAGE_SIZE)) {
+		dev_err(dev, "ool_phys=%pa is not page-aligned\n", &phys);
+		return -EINVAL;
+	}
+
+	if ((phys + T2SEP_OOL_TOTAL - 1) >> T2SEP_DMA_BITS) {
+		dev_err(dev,
+			"ool_phys=%pa is above the SEP's %d-bit MDMA reach; the SEP cannot DMA there (would panic: SEPD/MDMA). Reserve the region below %u GiB.\n",
+			&phys, T2SEP_DMA_BITS, 1u << (T2SEP_DMA_BITS - 30));
+		return -ERANGE;
+	}
+
+	if (region_intersects(phys, T2SEP_OOL_TOTAL, IORESOURCE_SYSTEM_RAM,
+			      IORES_DESC_NONE) != REGION_DISJOINT) {
+		dev_err(dev,
+			"ool_phys=%pa overlaps usable System RAM; reserve it out of the allocator first (memmap=%uK$0x%llx)\n",
+			&phys, T2SEP_OOL_TOTAL / SZ_1K, (unsigned long long)phys);
+		return -EBUSY;
+	}
+
+	domain = iommu_get_domain_for_dev(dev);
+	if (domain && domain->type != IOMMU_DOMAIN_IDENTITY) {
+		dev_err(dev,
+			"OOL region needs an identity IOMMU domain (boot iommu=pt); domain type %u\n",
+			(unsigned int)domain->type);
+		return -EINVAL;
+	}
+
+	sep->ool_pool_base = memremap(phys, T2SEP_OOL_TOTAL, MEMREMAP_WB);
+	if (!sep->ool_pool_base) {
+		dev_err(dev, "cannot map OOL region at %pa\n", &phys);
+		return -ENOMEM;
+	}
+	sep->ool_pool_phys = phys;
+	sep->ool_pool = true;
+	/* Identity domain: the physical address is also the SEP's device address. */
+	dev_info(dev, "OOL DMA pool: %u KiB reserved region at %pa (SEP-reachable, safe teardown)\n",
+		 T2SEP_OOL_TOTAL / SZ_1K, &phys);
+	return 0;
+}
+
+static void t2sep_release_ool_pool(struct t2sep_device *sep)
+{
+	if (sep->ool_pool) {
+		if (sep->ool_pool_base)
+			memunmap(sep->ool_pool_base);
+		sep->ool_pool_base = NULL;
+		sep->ool_pool = false;
+	}
 }
 
 static int t2sep_register_ool(struct t2sep_device *sep)
 {
-	bool posted;
-	int ret;
+	static const u8 endpoints[T2SEP_OOL_SLOTS] = {
+		T2SEP_AKS_ENDPOINT, T2SEP_SCRD_ENDPOINT,
+	};
+	bool posted, retained = false;
+	int i, ret;
 
-	/* Establish the endpoint-0 dialogue before handing DMA memory to SEP. */
 	ret = t2sep_probe_control(sep);
 	if (ret)
-		return dev_err_probe(&sep->pdev->dev, ret,
-				     "control NOP handshake failed; refusing OOL registration\n");
-
-	ret = dma_set_mask_and_coherent(&sep->pdev->dev,
-					 DMA_BIT_MASK(T2SEP_DMA_BITS));
+		return dev_err_probe(&sep->pdev->dev, ret, "control NOP failed\n");
+	ret = dma_set_mask_and_coherent(&sep->pdev->dev, DMA_BIT_MASK(T2SEP_DMA_BITS));
 	if (ret)
-		return dev_err_probe(&sep->pdev->dev, ret,
-				     "44-bit DMA is unavailable\n");
+		return dev_err_probe(&sep->pdev->dev, ret, "44-bit DMA unavailable\n");
 
-	sep->ool_in = dma_alloc_coherent(&sep->pdev->dev, T2SEP_OOL_SIZE,
-					 &sep->ool_in_dma, GFP_KERNEL);
-	if (!sep->ool_in)
-		return -ENOMEM;
+	/*
+	 * Prefer a boot-reserved carveout so dma_alloc_coherent() draws from a
+	 * private pool and teardown is safe; fall back to pinned shared RAM.
+	 */
+	t2sep_setup_ool_pool(sep);
 
-	sep->ool_out = dma_alloc_coherent(&sep->pdev->dev, T2SEP_OOL_SIZE,
-					  &sep->ool_out_dma, GFP_KERNEL);
-	if (!sep->ool_out) {
-		ret = -ENOMEM;
-		goto err_free;
-	}
+	/* Allocate all buffers before the first irreversible registration. */
+	for (i = 0; i < T2SEP_OOL_SLOTS; i++) {
+		struct t2sep_ool *ool = &sep->ool[i];
 
-	if (!IS_ALIGNED(sep->ool_in_dma, PAGE_SIZE) ||
-	    !IS_ALIGNED(sep->ool_out_dma, PAGE_SIZE)) {
-		ret = -ERANGE;
-		dev_err(&sep->pdev->dev, "SEP OOL DMA buffers are not page aligned\n");
-		goto err_free;
-	}
+		ool->endpoint = endpoints[i];
+		if (sep->ool_pool) {
+			/* Two page-aligned 16 KiB slices per slot (in, out). */
+			size_t in_off = (size_t)(2 * i) * T2SEP_OOL_SIZE;
+			size_t out_off = (size_t)(2 * i + 1) * T2SEP_OOL_SIZE;
 
-	pci_set_master(sep->pdev);
-	ret = t2sep_control(sep, T2SEP_SET_OOL_IN, 1,
-			    sep->ool_in_dma, T2SEP_OOL_SIZE, &posted);
-	if (ret) {
-		if (posted && ret != -EREMOTEIO) {
-			dev_err(&sep->pdev->dev,
-				"input registration result is unknown: %d; retaining DMA memory until reboot\n",
-				ret);
-			sep->ool_dma_retained = true;
-			__module_get(THIS_MODULE);
-			return 0;
+			ool->in = sep->ool_pool_base + in_off;
+			ool->in_dma = sep->ool_pool_phys + in_off;
+			ool->out = sep->ool_pool_base + out_off;
+			ool->out_dma = sep->ool_pool_phys + out_off;
+		} else {
+			ool->in = dma_alloc_coherent(&sep->pdev->dev, T2SEP_OOL_SIZE,
+						     &ool->in_dma, GFP_KERNEL);
+			ool->out = dma_alloc_coherent(&sep->pdev->dev, T2SEP_OOL_SIZE,
+						      &ool->out_dma, GFP_KERNEL);
 		}
-		dev_err(&sep->pdev->dev,
-			"failed to register input buffer for endpoint %u: %d\n",
-			ool_endpoint, ret);
-		goto err_clear_master;
+		if (!ool->in || !ool->out) {
+			ret = -ENOMEM;
+			goto err_free;
+		}
+		if (!IS_ALIGNED(ool->in_dma, PAGE_SIZE) ||
+		    !IS_ALIGNED(ool->out_dma, PAGE_SIZE)) {
+			ret = -ERANGE;
+			goto err_free;
+		}
 	}
-	sep->ool_in_registered = true;
+	pci_set_master(sep->pdev);
+	for (i = 0; i < T2SEP_OOL_SLOTS; i++) {
+		struct t2sep_ool *ool = &sep->ool[i];
 
-	ret = t2sep_control(sep, T2SEP_SET_OOL_OUT, 2,
-			    sep->ool_out_dma, T2SEP_OOL_SIZE, &posted);
-	if (ret) {
-		dev_err(&sep->pdev->dev,
-			"AKS input registered but output registration failed: %d; reboot required\n",
-			ret);
+		ret = t2sep_control(sep, ool->endpoint, T2SEP_SET_OOL_IN,
+				    2 * i + 1, ool->in_dma, T2SEP_OOL_SIZE, &posted);
+		if (ret) {
+			retained |= posted && ret != -EREMOTEIO;
+			goto registration_failed;
+		}
+		retained = true;
+		ool->in_registered = true;
+		ret = t2sep_control(sep, ool->endpoint, T2SEP_SET_OOL_OUT,
+				    2 * i + 2, ool->out_dma, T2SEP_OOL_SIZE, &posted);
+		if (ret)
+			goto registration_failed;
+		ool->out_registered = true;
+	}
+	if (!sep->ool_pool) {
+		/*
+		 * Shared-RAM buffers cannot be freed while the SEP still owns
+		 * the registration (no unregister command), so leak them and pin
+		 * the module until the next reboot.
+		 */
 		sep->ool_dma_retained = true;
 		__module_get(THIS_MODULE);
-		return 0;
 	}
-	sep->ool_out_registered = true;
-
-	/* SEP retains the DMA addresses and provides no known unregister command. */
-	sep->ool_dma_retained = true;
-	__module_get(THIS_MODULE);
 	dev_info(&sep->pdev->dev,
-		 "registered 16 KiB input/output buffers for SEP endpoint %u\n",
-		 ool_endpoint);
+		 "registered OOL buffers for endpoints 7 and 10 (%s)\n",
+		 sep->ool_pool ? "reserved carveout, safe teardown" :
+				 "pinned shared RAM, reboot to reclaim");
 	return 0;
 
-err_clear_master:
+registration_failed:
+	if (retained) {
+		/* A posted request can have succeeded even if its reply was lost. */
+		sep->exchange_poisoned = true;
+		if (sep->ool_pool) {
+			/*
+			 * A stale SEP DMA lands in the reserved carveout, so the
+			 * dangling registration is harmless and the module stays
+			 * cleanly reloadable.
+			 */
+			dev_err(&sep->pdev->dev,
+				"OOL registration incomplete (%d); reload to retry\n",
+				ret);
+		} else {
+			sep->ool_dma_retained = true;
+			__module_get(THIS_MODULE);
+			dev_err(&sep->pdev->dev,
+				"OOL registration incomplete (%d); reboot required\n",
+				ret);
+		}
+		return 0;
+	}
 	pci_clear_master(sep->pdev);
 err_free:
 	t2sep_free_ool(sep);
+	t2sep_release_ool_pool(sep);
 	return ret;
 }
 
@@ -580,7 +713,9 @@ static int t2sep_aks_digest(void *message, size_t length)
  * length is returned in reply_length.
  */
 static int t2sep_ool_exchange(struct t2sep_device *sep, u8 endpoint,
-			      u8 operation, u32 request_length, u16 *reply_length)
+			      u8 operation, u32 request_length,
+			      unsigned int timeout_ms, u16 *reply_length,
+			      s32 *sep_status)
 {
 	struct t2sep_message request = { };
 	struct t2sep_message reply;
@@ -597,8 +732,8 @@ static int t2sep_ool_exchange(struct t2sep_device *sep, u8 endpoint,
 	 * shows word0 = endpoint | 1<<8 | len<<16, word1 = 0. byte1 is a constant 1
 	 * and byte2 is the OOL request length; the command id is never in the
 	 * mailbox, it lives in the DRCS framing in the OOL input. The reply carries
-	 * the same shape, with byte2 holding the reply length (so <= 255 bytes), and
-	 * word1 is a sequence tag that is not the length. The command byte is not
+	 * the same shape, with the high 16 bits holding the reply length, and
+	 * word1 contains the signed SEP status, not the length. The command byte is not
 	 * echoed, so the reply is matched on the endpoint and the constant byte1.
 	 */
 	if (credential) {
@@ -611,13 +746,12 @@ static int t2sep_ool_exchange(struct t2sep_device *sep, u8 endpoint,
 
 	/* Publish the coherent request before notifying SEP through MMIO. */
 	dma_wmb();
-	ret = t2sep_mailbox_send(&sep->mailbox, &request, T2SEP_CONTROL_TIMEOUT);
+	ret = t2sep_mailbox_send(&sep->mailbox, &request, timeout_ms);
 	if (ret)
 		return ret;
 
 	for (;;) {
-		ret = t2sep_mailbox_receive(&sep->mailbox, &reply,
-					    T2SEP_CONTROL_TIMEOUT);
+		ret = t2sep_mailbox_receive(&sep->mailbox, &reply, timeout_ms);
 		if (ret)
 			return ret;
 		if (credential) {
@@ -625,6 +759,7 @@ static int t2sep_ool_exchange(struct t2sep_device *sep, u8 endpoint,
 			    ((reply.word[0] >> 8) & 0xff) == 1)
 				break;
 		} else if ((reply.word[0] & 0xff) == endpoint &&
+			   (reply.word[0] & BIT(15)) &&
 			   ((reply.word[0] >> 8) & 0x7f) == operation &&
 			   ((reply.word[0] >> 16) & 0xff) == 1) {
 			break;
@@ -635,69 +770,70 @@ static int t2sep_ool_exchange(struct t2sep_device *sep, u8 endpoint,
 	/* SEP completed the descriptor before publishing the OOL response. */
 	dma_rmb();
 
-	if (credential)
-		dev_info(&sep->pdev->dev,
-			 "cred reply: w0=%#010x w1=%#010x w2=%#010x w3=%#010x ool_out=%16ph\n",
-			 reply.word[0], reply.word[1], reply.word[2], reply.word[3],
-			 sep->ool_out);
-
-	/*
-	 * AKS carries the reply length in word1 bits 16+. The credential reply puts
-	 * it in word0 byte2 (getMailbox capture: len 21 and 176 landed there, word1
-	 * is a sequence tag). A command with no payload replies with byte2 == 0.
-	 */
-	*reply_length = credential ? ((reply.word[0] >> 16) & 0xff)
+	*reply_length = credential ? ((reply.word[0] >> 16) & 0xffff)
 				   : (reply.word[1] >> 16);
+	/* AKS byte 3 is a signed operation result, not part of the sequence. */
+	*sep_status = credential ? (s32)reply.word[1] : (s8)(reply.word[0] >> 24);
 	return 0;
 }
 
 static int t2sep_probe_capabilities(struct t2sep_device *sep)
 {
-	struct t2sep_aks_header *header;
 	u8 expected_digest[16];
 	u8 *payload;
 	u16 reply_length;
+	s32 sep_status;
+	struct t2sep_ool *ool = &sep->ool[0];
 	int ret;
 
-	if (!sep->ool_in_registered || !sep->ool_out_registered)
+	if (!ool->in_registered || !ool->out_registered)
 		return -ENXIO;
 
-	memset(sep->ool_in, 0, T2SEP_OOL_SIZE);
-	memset(sep->ool_out, 0, T2SEP_OOL_SIZE);
-	put_unaligned_le32(T2SEP_AKS_HEADER_SIZE, sep->ool_in);
-	header = sep->ool_in + sizeof(__le32);
-	header->version = cpu_to_le32(T2SEP_AKS_HEADER_VERSION);
-	header->usec_time = cpu_to_le64(ktime_get_boottime_ns() / NSEC_PER_USEC);
-
-	/* Read-only request body: result placeholder, selector 1, empty blob. */
-	payload = sep->ool_in + T2SEP_AKS_WIRE_HEADER_SIZE;
-	put_unaligned_le32(0, payload);
-	put_unaligned_le64(1, payload + sizeof(__le32));
-	put_unaligned_le32(0, payload + sizeof(__le32) + sizeof(__le64));
-	ret = t2sep_aks_digest(sep->ool_in, T2SEP_AKS_CAP_REQUEST_SIZE);
+	memset(ool->in, 0, T2SEP_OOL_SIZE);
+	memset(ool->out, 0, T2SEP_OOL_SIZE);
+	t2sep_aks_build_cap_request(ool->in, ktime_get_real_ns());
+	ret = t2sep_aks_digest(ool->in, T2SEP_AKS_CAP_REQUEST_SIZE);
 	if (ret)
 		return ret;
 
 	mutex_lock(&sep->mailbox_lock);
 	ret = t2sep_ool_exchange(sep, T2SEP_AKS_ENDPOINT,
 				 T2SEP_AKS_GET_CAPABILITIES,
-				 T2SEP_AKS_CAP_REQUEST_SIZE, &reply_length);
-	if (ret)
+				 T2SEP_AKS_CAP_REQUEST_SIZE, T2SEP_PROBE_TIMEOUT,
+				 &reply_length, &sep_status);
+	if (ret) {
+		if (ret == -ETIMEDOUT) {
+			struct t2sep_message stale;
+			int drained = 0;
+
+			msleep(T2SEP_PROBE_SETTLE_MS);
+			while (drained++ < T2SEP_MAX_SKIPPED &&
+			       t2sep_mailbox_try_receive(&sep->mailbox,
+							 &stale) == 0)
+				;
+		} else {
+			sep->exchange_poisoned = true;
+		}
 		goto out_unlock;
+	}
+	if (sep_status) {
+		ret = -EREMOTEIO;
+		goto out_unlock;
+	}
 	if (reply_length < T2SEP_AKS_WIRE_HEADER_SIZE ||
 	    reply_length > T2SEP_OOL_SIZE ||
-	    get_unaligned_le32(sep->ool_out) != T2SEP_AKS_HEADER_SIZE ||
-	    get_unaligned_le32(sep->ool_out + sizeof(__le32) + 0x10) !=
+	    get_unaligned_le32(ool->out) != T2SEP_AKS_HEADER_SIZE ||
+	    get_unaligned_le32(ool->out + sizeof(__le32) + 0x10) !=
 	    T2SEP_AKS_HEADER_VERSION) {
 		ret = -EPROTO;
 		goto out_unlock;
 	}
 
-	memcpy(expected_digest, sep->ool_out + sizeof(__le32),
+	memcpy(expected_digest, ool->out + sizeof(__le32),
 	       sizeof(expected_digest));
-	memset(sep->ool_out + sizeof(__le32), 0, sizeof(expected_digest));
-	ret = t2sep_aks_digest(sep->ool_out, reply_length);
-	if (!ret && memcmp(expected_digest, sep->ool_out + sizeof(__le32),
+	memset(ool->out + sizeof(__le32), 0, sizeof(expected_digest));
+	ret = t2sep_aks_digest(ool->out, reply_length);
+	if (!ret && memcmp(expected_digest, ool->out + sizeof(__le32),
 			   sizeof(expected_digest)))
 		ret = -EBADMSG;
 	memzero_explicit(expected_digest, sizeof(expected_digest));
@@ -708,7 +844,7 @@ static int t2sep_probe_capabilities(struct t2sep_device *sep)
 		ret = -EPROTO;
 		goto out_unlock;
 	}
-	payload = sep->ool_out + T2SEP_AKS_WIRE_HEADER_SIZE;
+	payload = ool->out + T2SEP_AKS_WIRE_HEADER_SIZE;
 	if (get_unaligned_le32(payload)) {
 		dev_warn(&sep->pdev->dev,
 			 "AKS capability query returned status %#x\n",
@@ -725,8 +861,11 @@ static int t2sep_probe_capabilities(struct t2sep_device *sep)
 		 (unsigned long long)sep->capabilities, reply_length);
 
 out_unlock:
-	memzero_explicit(sep->ool_in, T2SEP_OOL_SIZE);
-	memzero_explicit(sep->ool_out, T2SEP_OOL_SIZE);
+	/* A timed-out SEP may still own the buffers; don't race its DMA. */
+	if (!sep->exchange_poisoned) {
+		memzero_explicit(ool->in, T2SEP_OOL_SIZE);
+		memzero_explicit(ool->out, T2SEP_OOL_SIZE);
+	}
 	mutex_unlock(&sep->mailbox_lock);
 	return ret;
 }
@@ -750,10 +889,10 @@ static ssize_t ool_status_show(struct device *dev,
 	struct t2sep_device *sep = pci_get_drvdata(to_pci_dev(dev));
 
 	return sysfs_emit(buf,
-			  "requested=%u input=%u output=%u retained=%u size=%u\n",
-			  register_ool, sep->ool_in_registered,
-			  sep->ool_out_registered, sep->ool_dma_retained,
-			  T2SEP_OOL_SIZE);
+			  "requested=%u ep7_in=%u ep7_out=%u ep10_in=%u ep10_out=%u pool=%u retained=%u size=%u\n",
+			  register_ool, sep->ool[0].in_registered, sep->ool[0].out_registered,
+			  sep->ool[1].in_registered, sep->ool[1].out_registered, sep->ool_pool,
+			  sep->ool_dma_retained, T2SEP_OOL_SIZE);
 }
 static DEVICE_ATTR_RO(ool_status);
 
@@ -845,56 +984,82 @@ static long t2sep_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
 	struct t2sep_device *sep =
 		container_of(file->private_data, struct t2sep_device, miscdev);
-	struct t2sep_exchange ex;
+	struct t2sep_exchange_v2 v2 = { };
+	struct t2sep_exchange *ex = &v2.exchange;
+	struct t2sep_ool *ool;
 	u16 reply_length;
+	s32 status;
 	int ret;
+	bool extended = cmd == T2SEP_IOC_EXCHANGE_V2;
 
-	if (cmd != T2SEP_IOC_EXCHANGE)
+	if (cmd != T2SEP_IOC_EXCHANGE && !extended)
 		return -ENOTTY;
 	if (!capable(CAP_SYS_ADMIN))
 		return -EPERM;
-	if (copy_from_user(&ex, (void __user *)arg, sizeof(ex)))
+	if (copy_from_user(ex, (void __user *)arg, sizeof(*ex)))
 		return -EFAULT;
-	if (ex.endpoint == 0 || ex.request_length == 0 ||
-	    ex.request_length > T2SEP_OOL_SIZE ||
-	    ex.response_capacity > T2SEP_OOL_SIZE)
+	if (ex->request_length == 0 || ex->request_length > T2SEP_OOL_SIZE ||
+	    ex->response_capacity > T2SEP_OOL_SIZE)
 		return -EINVAL;
-	if (!sep->ool_in_registered || !sep->ool_out_registered)
+	if (ex->endpoint == T2SEP_AKS_ENDPOINT)
+		ool = &sep->ool[0];
+	else if (ex->endpoint == T2SEP_SCRD_ENDPOINT)
+		ool = &sep->ool[1];
+	else
+		return -ENXIO;
+	if (!ool->in_registered || !ool->out_registered)
 		return -ENXIO;
 
 	mutex_lock(&sep->mailbox_lock);
-	memset(sep->ool_in, 0, T2SEP_OOL_SIZE);
-	if (copy_from_user(sep->ool_in, (void __user *)(uintptr_t)ex.request,
-			   ex.request_length)) {
+	if (sep->exchange_poisoned) {
+		ret = -EIO;
+		goto out_unlock;
+	}
+	memset(ool->in, 0, T2SEP_OOL_SIZE);
+	memset(ool->out, 0, T2SEP_OOL_SIZE);
+	if (copy_from_user(ool->in, (void __user *)(uintptr_t)ex->request,
+			   ex->request_length)) {
 		ret = -EFAULT;
 		goto out_unlock;
 	}
-	memset(sep->ool_out, 0, T2SEP_OOL_SIZE);
-	ret = t2sep_ool_exchange(sep, ex.endpoint, ex.operation,
-				 ex.request_length, &reply_length);
-	if (ret)
+	ret = t2sep_ool_exchange(sep, ex->endpoint, ex->operation,
+				 ex->request_length, T2SEP_CONTROL_TIMEOUT,
+				 &reply_length, &status);
+	if (ret) {
+		/* A late reply could otherwise be mistaken for the next request. */
+		sep->exchange_poisoned = true;
 		goto out_unlock;
+	}
+	if (!extended && status) {
+		ret = -EREMOTEIO;
+		goto out_unlock;
+	}
+	v2.sep_status = status;
+	ex->response_length = reply_length;
 	if (reply_length > T2SEP_OOL_SIZE) {
 		ret = -EPROTO;
 		goto out_unlock;
 	}
-	ex.response_length = reply_length;
-	if (reply_length > ex.response_capacity) {
+	if (reply_length > ex->response_capacity) {
 		ret = -ENOSPC;
 		goto out_unlock;
 	}
-	if (ex.response &&
-	    copy_to_user((void __user *)(uintptr_t)ex.response, sep->ool_out,
-			 reply_length)) {
+	if (reply_length && (!ex->response ||
+	    copy_to_user((void __user *)(uintptr_t)ex->response, ool->out, reply_length))) {
 		ret = -EFAULT;
 		goto out_unlock;
 	}
 	ret = 0;
 out_unlock:
+	/* After an uncertain exchange SEP may still be accessing the buffers. */
+	if (!sep->exchange_poisoned) {
+		memzero_explicit(ool->in, T2SEP_OOL_SIZE);
+		memzero_explicit(ool->out, T2SEP_OOL_SIZE);
+	}
 	mutex_unlock(&sep->mailbox_lock);
 	if (ret)
 		return ret;
-	if (copy_to_user((void __user *)arg, &ex, sizeof(ex)))
+	if (copy_to_user((void __user *)arg, &v2, extended ? sizeof(v2) : sizeof(*ex)))
 		return -EFAULT;
 	return 0;
 }
@@ -902,6 +1067,9 @@ out_unlock:
 static const struct file_operations t2sep_fops = {
 	.owner = THIS_MODULE,
 	.unlocked_ioctl = t2sep_ioctl,
+	/* The uapi uses fixed-width fields, so a 32-bit caller needs only the
+	 * pointer-argument fixup, not a separate translation. */
+	.compat_ioctl = compat_ptr_ioctl,
 };
 
 static int t2sep_probe(struct pci_dev *pdev, const struct pci_device_id *id)
@@ -977,6 +1145,18 @@ static int t2sep_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 		 t2sep_mailbox_outbox_status(&sep->mailbox),
 		 t2sep_mailbox_outbox_full(&sep->mailbox) ? "full" : "ready");
 
+	if (early_busmaster_msi) {
+		int nvec;
+
+		pci_set_master(pdev);
+		nvec = pci_alloc_irq_vectors(pdev, 1, 1, PCI_IRQ_MSI);
+		sep->early_bme_msi = true;
+		sep->msi_vectors = nvec > 0 ? nvec : 0;
+		dev_info(&pdev->dev,
+			 "early function enable: Bus-Master set, MSI vectors=%d (host-ready probe)\n",
+			 nvec);
+	}
+
 	if (discovery_window_ms) {
 		sep->discovery_deadline = jiffies +
 			msecs_to_jiffies(discovery_window_ms);
@@ -1006,9 +1186,7 @@ static int t2sep_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	}
 
 	if (register_ool) {
-		ret = t2sep_register_ool(sep);
-		if (ret)
-			goto err_remove_group;
+		/* Reserve the device node before handing irreversible DMA addresses to SEP. */
 		sep->miscdev.minor = MISC_DYNAMIC_MINOR;
 		sep->miscdev.name = "t2sep";
 		sep->miscdev.fops = &t2sep_fops;
@@ -1017,17 +1195,17 @@ static int t2sep_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 		if (ret)
 			goto err_remove_group;
 		sep->miscdev_registered = true;
-		if (probe_capabilities && ool_endpoint != T2SEP_AKS_ENDPOINT) {
-			dev_warn(&pdev->dev,
-				 "probe_capabilities is an AKS (endpoint 7) query; ignoring it for endpoint %u\n",
-				 ool_endpoint);
-		} else if (probe_capabilities && sep->ool_in_registered &&
-			   sep->ool_out_registered) {
+		ret = t2sep_register_ool(sep);
+		if (ret) {
+			misc_deregister(&sep->miscdev);
+			sep->miscdev_registered = false;
+			goto err_remove_group;
+		}
+		if (probe_capabilities && sep->ool[0].in_registered &&
+		    sep->ool[0].out_registered) {
 			ret = t2sep_probe_capabilities(sep);
 			if (ret)
-				dev_warn(&pdev->dev,
-					 "read-only AKS capability query failed: %d\n",
-					 ret);
+				dev_warn(&pdev->dev, "read-only AKS capability query failed: %d\n", ret);
 		}
 	} else if (probe_capabilities) {
 		dev_warn(&pdev->dev,
@@ -1042,6 +1220,10 @@ err_unmap:
 err_release_region:
 	pci_release_region(pdev, T2SEP_MAILBOX_BAR);
 err_disable_device:
+	if (early_busmaster_msi) {
+		pci_free_irq_vectors(pdev);
+		pci_clear_master(pdev);
+	}
 	pci_disable_device(pdev);
 	return ret;
 }
@@ -1060,6 +1242,9 @@ static void t2sep_remove(struct pci_dev *pdev)
 		return;
 	}
 	t2sep_free_ool(sep);
+	t2sep_release_ool_pool(sep);
+	if (sep->early_bme_msi)
+		pci_free_irq_vectors(pdev);
 	pci_clear_master(pdev);
 	pci_iounmap(pdev, sep->bar);
 	pci_release_region(pdev, T2SEP_MAILBOX_BAR);
@@ -1087,7 +1272,7 @@ module_pci_driver(t2sep_driver);
 MODULE_AUTHOR("Andre Eikmeyer <andre.eikmeyer@kait2en.org>");
 MODULE_DESCRIPTION("Apple T2 SEP PCI mailbox and OOL transport");
 MODULE_LICENSE("GPL");
-MODULE_VERSION("0.8");
+MODULE_VERSION("0.9");
 MODULE_INFO(endpoint, "control 0, AppleKeyStore 7, testing 15");
 MODULE_INFO(transport, "128-bit SEP mailbox with 16 KiB coherent OOL DMA");
 MODULE_INFO(safety, "active MMIO only through explicit module parameters");

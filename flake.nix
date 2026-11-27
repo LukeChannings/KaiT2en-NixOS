@@ -190,11 +190,6 @@
             t2-drop = ./nix/modules/t2-drop;
             t2-airshare = ./nix/modules/t2-airshare;
             kait2en-utilities = ./nix/modules/kait2en-utilities;
-            # Also reachable from `default`; kept as its own output so it can
-            # be added to a config built from `nixosProfiles.*`, which import
-            # ./nix/modules by path and so get the option but not the pin.
-            # Boots the KaiT2en kernel on 7.2 so ZFS works
-            # (hardware.kait2en.zfs.enable).
             kait2en-zfs = {
               imports = [
                 ./nix/modules/kait2en-zfs
@@ -296,31 +291,16 @@
               kernelModules
               // apps
               // {
-                # `nix build` / `just build` with no attribute: the kernel is
-                # the headline artifact and the expensive one to cache.
-                default = kait2enKernel;
-                # The patched KaiT2en kernel (Fedora-matched base + SPI-HID ABI patch).
-                kernel = kait2enKernel;
-                # The same, on the 7.2 base kernel from nixpkgs-zfs, for ZFS
-                # (hardware.kait2en.zfs).
-                kernel-zfs = kait2enZfsKernel;
                 inherit audioUcmConf;
-                # amdgpu + the gpu-runtime-pm series (hardware.kait2en.gpuRuntimePm).
+                default = kait2enKernel;
+                kernel = kait2enKernel;
+                kernel-zfs = kait2enZfsKernel;
                 gpu-runtime-pm = pkgs.callPackage ./nix/pkgs/gpu-runtime-pm { kernel = kait2enKernel; };
-                # The same against the held-back 7.2 kernel, where the series
-                # resolves through patches/runtime/gpu-runtime-pm/7.2. This is
-                # the gate on those rebases: a ZFS host enables gpuRuntimePm
-                # too, and nothing else would catch an entry that stopped
-                # applying or compiling there.
-                gpu-runtime-pm-zfs = pkgs.callPackage ./nix/pkgs/gpu-runtime-pm {
-                  kernel = kait2enZfsKernel;
-                };
-                # brcmfmac + Broadcom Bluetooth with the wireless series (hardware.kait2en.wireless).
+                gpu-runtime-pm-zfs = pkgs.callPackage ./nix/pkgs/gpu-runtime-pm { kernel = kait2enZfsKernel; };
                 wireless = pkgs.callPackage ./nix/pkgs/wireless { kernel = kait2enKernel; };
-                # thunderbolt + the thunderbolt series (hardware.kait2en.thunderbolt).
                 thunderbolt = pkgs.callPackage ./nix/pkgs/thunderbolt { kernel = kait2enKernel; };
-                # i915 + drm_display_helper with the i915 series (hardware.kait2en.i915).
                 i915 = pkgs.callPackage ./nix/pkgs/i915 { kernel = kait2enKernel; };
+                t2sep-zfs = (pkgs.callPackage ./modules { kernel = kait2enZfsKernel; }).t2sep;
                 t2bce_audio-alsa-ucm-conf = audioUcmConf;
               };
           in
