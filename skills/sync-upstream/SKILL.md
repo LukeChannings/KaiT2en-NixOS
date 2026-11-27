@@ -360,7 +360,7 @@ Version bumps in any `dkms.conf` must land in the matching derivation.
 |---|---|
 | `scripts/fedora/install-gpu-runtime-pm.sh` + `patches/runtime/gpu-runtime-pm/{series,*.patch}` | `nix/pkgs/gpu-runtime-pm` (out-of-tree amdgpu from `kernel.src` + the series against `kernel.dev`, installed to `updates/kait2en-gpu-runtime-pm`; mirrors the script's `patch_needed_for_kernel` skip list, `--forward --fuzz=3` + already-applied tolerance and the `TRACE_INCLUDE_PATH` sed) + `hardware.kait2en.gpuRuntimePm` (`softdep amdgpu pre: t2gmux`). Upstream's supported-model list → profiles enable it (15,1 / 16,1 / 16,4; iMac20,x if a profile is added). New entries in `patch_needed_for_kernel` → `patchNeeded`. |
 | `apps/t2-dgpu-control`, `apps/t2-hybrid-gpu-control` (+ `install-apps.sh` `install_gpu_control` model map) | `package.nix` each + shared `nix/modules/t2-gpu-control` (`gpuControl.mode = "dgpu" \| "hybrid"`; hybrid warns without `gpuRuntimePm`) |
-| `apps/t2-hybrid-gpu-control/preboot` (`t2-gpu-preboot.efi`, the `x86_64-unknown-uefi` crate upstream `873ac3d` added) + the Makefile's ESP copy + the helper's `sync-preboot` | `apps/t2-hybrid-gpu-control/preboot.nix` (built with `-Z build-std`, see its header) → the image ships in the app's `share/t2-hybrid-gpu-control/`, and `hardware.kait2en.gpuControl.hybridPreboot` (**opt-in**, unlike upstream's installer: it writes NVRAM) places it with `boot.loader.systemd-boot.extraFiles` and reasserts the boot entry each boot with `kait2en-gpu-preboot-sync` running the helper's idempotent `sync-preboot`, then an `ExecStartPost` that moves the entry first in BootOrder (the helper stopped doing that for an existing entry in f56bae5; see the divergence register). `remove-preboot` is not wired to anything — turning the option off leaves the NVRAM entry for the user to clear. |
+| `apps/t2-hybrid-gpu-control/preboot` (`t2-gpu-preboot.efi`, the `x86_64-unknown-uefi` crate upstream `873ac3d` added) + the Makefile's ESP copy + the helper's `sync-preboot` | `apps/t2-hybrid-gpu-control/preboot.nix` (built with `-Z build-std`, see its header) → the image ships in the app's `share/t2-hybrid-gpu-control/`, and `hardware.kait2en.gpuControl.hybridPreboot` (**opt-in**, unlike upstream's installer: it writes NVRAM) places it with `boot.loader.systemd-boot.extraFiles` and reasserts the boot entry each boot with `kait2en-gpu-preboot-sync` running the helper's idempotent `sync-preboot`. (Between upstream f56bae5 and its revert 0ffb582 the helper left an existing entry where it was, so we added an `ExecStartPost` to move it first in BootOrder; 0ffb582 restored upstream's own reordering and the divergence was dropped in the 2026-11-22 sync.) `remove-preboot` is not wired to anything — turning the option off leaves the NVRAM entry for the user to clear. |
 
 ### Thunderbolt and Intel graphics (runtime patch series)
 
@@ -390,7 +390,7 @@ enum + consider a new profile.
 
 | Upstream sources (incl. their `.service`/`.policy`/udev/helpers) | Ours |
 |---|---|
-| `apps/t2-touchbar` (`integration/{udev,systemd}`, `config/`, `install.sh`) | `package.nix` (`kait2en-touchbar`) + `nix/modules/t2-touchbar` |
+| `apps/t2-touchbar` (`integration/{udev,systemd,polkit}`, `config/`, `install.sh`) | `package.nix` (`kait2en-touchbar`) + `nix/modules/t2-touchbar`. Since upstream b0acfa7 the panel is switched **per session**, not at boot: the user daemon requires `kait2en-touchbar-panel.service` (user), which starts/stops `kait2en-touchbar-session@$UID.service` (system, attach/detach, `PartOf=user@%i.service`) through the polkit rule `integration/polkit/50-kait2en-touchbar.rules` (shipped verbatim via `environment.etc`, so `security.polkit.enable`). Both user units carry `ConditionGroup=kait2en-touchbar` so GDM and non-members keep the firmware row. `kait2en-touchbar-attach.service` is now udev-only (upstream dropped its `[Install]`; install.sh *disables* it) and gated on a live session by `ExecCondition` |
 | `apps/t2-fan-control` | `package.nix` + `nix/modules/t2-fan-control` + divergence patch (register) |
 | `apps/t2-smc-control` (`systemd/t2-smc-gaugingd.service`) | `package.nix` + `nix/modules/t2-smc-control` (gauging daemon; `StateDirectory`) |
 | `apps/t2-zone-power` (`systemd/t2-zonepowerd.service`) | `package.nix` + `nix/modules/t2-zone-power` |
@@ -464,15 +464,22 @@ upstream `.github/**`, `PLAN.md`, docs, `LICENSE*`/`LICENSING.md`/`AUTHORS`/
 | `patches/nixos/t2-power-tune-vhci-exclude.patch` (added in the 2026-10-19 sync; was the in-tree edit `92d2a1b`; rebased in the 2026-11-15 sync from `t2bce_vhci` onto `/apple_t2_bridge.vhci.` in the sysfs path — the old match silently matched nothing after the driver rename) | upstream's `t2-power-tune-helper` excludes the devices behind `apple-t2-vhci-hcd` from the wakeup/runtime-PM tunables in `scan()` and `validate()` |
 | `patches/nixos/t2-dsp-speaker-dsp-only.patch` + `patches/nixos/apple-t2-alsa-ucm-conf-speaker-direct.patch` (a pair; added in the 2026-11-15 sync, were the in-tree edits `fe14b8f`/`3811916`): Speaker straight at `hw:${CardId},0` instead of upstream's identity split, the node renamed/`Audio/Sink/Internal`, the card's `[Out] Speaker` port hidden, the DSP sink named after the machine family | upstream makes the DSP sink the only selectable internal speaker device (raw node hidden from both the sink list and the card's ports) |
 | `patches/nixos/t2-airshare-daemon-port.patch` (added 2026-11-17): `t2airshare daemon` takes `--port`, as `receive` already does. Upstream binds port 0, so the receiver moves to a new ephemeral port on every start — including every flip of the app's receive toggle, which runs `systemctl --user enable\|disable` — and NixOS's default-deny firewall cannot name a port that moves. Fedora never needed it: the FedoraWorkstation zone leaves the high ports open | upstream's daemon takes a fixed port, or the receiver binds a well-known one, and `services.t2-airshare.port` can open that instead |
-| `patches/nixos/t2-drop-airdrop-srv-name.patch` (added 2026-11-17): take the AirDrop port only from the SRV whose record name ends in the `_airdrop._tcp.local` pointer. `handle_frame()` checked the name on the PTR but took the port from *any* SRV in the frame, last one wins, so it usually read an unrelated service's ephemeral port off the same host. Sending already names the SRV correctly in `service_records()`; only the parse was missing the check | upstream matches the SRV record to the AirDrop service name |
 | `patches/nixos/t2-drop-discover-failures.patch` (added 2026-11-17): key `asked` on (MAC, port) so a device that switches into receiver mode is asked again; end the discover loop on ENETUNREACH (awdl0 taken down under it, scope stale) and on a read timeout (reachable receiver that did not answer — retrying cannot change it); stop the CLI asserting the receiver's AirDrop setting as the cause of an empty browse | upstream keys the asked set by port, keeps `awdl0` up while discover threads are outstanding, and distinguishes a read timeout from a connect failure |
 | `patches/nixos/t2-drop-connect-timeout-parameter.patch` (added 2026-11-17): `Receiver::connect` took a `timeout` and used it only for the read/write timeouts while hardcoding the connect to 3 s. No behaviour change — the 3 s is now the named `CONNECT_TIMEOUT` and the argument is `reply_timeout` — but the dead argument read as if it bounded reaching the peer, and cost a wrong diagnosis once | upstream names the two timeouts apart |
 | `nix/pkgs/kernel/patches/0001-hid-add-spi-hid-device-types-and-macro.patch` (kernel ABI, not app) | `HID_SPI_DEVICE` + SPI `hid_type` members land in the in-tree `include/linux/hid.h` |
-| `kait2en-gpu-preboot-sync`'s `ExecStartPost` (Nix layer, not a patch): moves the "KaiT2en GPU" entry first in BootOrder every boot. Upstream's `sync-preboot` keeps an existing entry where it is since f56bae5, but `bootctl install` puts systemd-boot — which the image chainloads anyway — back in front, which would stop the preboot running for good | upstream's helper (or the image) reasserts the preboot entry's BootOrder position itself, or systemd-boot stops reordering BootOrder |
 | `preboot.nix`'s `substituteInPlace` of `CHAINLOAD` in `preboot/src/main.rs` (not a file in `patches/nixos`, but a divergence all the same — upstream hardcodes `\EFI\fedora\shimx64.efi` and `grubx64.efi`) | upstream reads the chainload path from a variable or a config file instead of `cstr16!` constants |
 
 (`patches/runtime/gpu-runtime-pm` is upstream's own series, consumed via the GPU
 row, not a divergence.)
+
+Dropped in the 2026-11-22 sync, both because upstream came round:
+
+- `patches/nixos/t2-drop-airdrop-srv-name.patch` — upstream `97958ff` took the
+  fix verbatim (`kind == DNS_SRV && name.ends_with(&AIRDROP_PTR_NAME)`), so the
+  patch stopped applying because it was already there.
+- `kait2en-gpu-preboot-sync`'s `ExecStartPost` — upstream `0ffb582` reverted
+  f56bae5, so `sync-preboot` reasserts the entry's BootOrder position itself
+  again.
 
 ## Known blockers
 
@@ -497,6 +504,14 @@ row, not a divergence.)
   gone, Thunderbolt RTD3 with `pcie_ports=compat` gone, the patched i915 (PSR
   on the Apple panel, gmux brightness restore) and the BCM4377 staying loaded
   across S3 can only be proven on a T2 Mac.
+- **Hardware-only behaviour of the 2026-11-22 sync**: the Touch Bar's new
+  per-session switch (TTY and the GDM greeter keeping the firmware row, the
+  panel attaching on login and detaching on logout, and the polkit rule
+  actually authorising the user unit's `systemctl start/stop`) can only be
+  proven on a T2 Mac; so can the reworked AWDL vendor-event ABI shared by the
+  wireless series and t2-drop (the event enum shifted by one), the
+  apple-t2-vhci root-hub wake on firmware port changes, and `pm_async=off`
+  being back for everyone.
 - **`t2-gpu-preboot` is systemd-boot only, and unproven on hardware.** The
   module asserts `boot.loader.systemd-boot.enable`, because the image is
   placed with its `extraFiles` and the chainload path is substituted at build
