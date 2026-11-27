@@ -1,3 +1,7 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 André Eikmeyer <andre.eikmeyer@kait2en.org>
+# Copyright (C) 2026 4f1sh3r <git@syn-flut.de>
+# Copyright (C) 2026 iurjscsi1101500 <80307553+iurjscsi1101500@users.noreply.github.com>
 # Single source of truth for the patches page and for the upstream
 # announcements in the #upstream-work Discord channel.
 #
@@ -490,13 +494,13 @@ items:
     title: "BCM4364 TX beamforming off"
     state: available
     upstream: submitted
-    version: v1
+    version: v2
     project: Linux kernel
     subsystem: Wi-Fi / brcmfmac
     authors:
       - deqrocks
-    link: "https://lore.kernel.org/all/20261104151623.70695-1-dev@deq.rocks/"
-    updated: "2026-11-04"
+    link: "https://lore.kernel.org/all/20261118141020.92306-1-dev@deq.rocks/"
+    updated: "2026-11-18"
     notes: >-
       With TX beamforming the BCM4364 firmware sends one stream. Uplink
       rises from about 350 to 620 Mbit/s with beamforming off.
@@ -505,13 +509,13 @@ items:
     title: "ACL priority on Broadcom controllers"
     state: available
     upstream: submitted
-    version: v2
+    version: v3
     project: Linux kernel
     subsystem: Bluetooth / btbcm
     authors:
       - deqrocks
-    link: "https://lore.kernel.org/all/20261105085750.120392-1-dev@deq.rocks/"
-    updated: "2026-11-05"
+    link: "https://lore.kernel.org/all/20261127132513.262754-1-dev@deq.rocks/"
+    updated: "2026-11-27"
     notes: >-
       With 2.4 GHz Wi-Fi traffic the controller held Bluetooth packets
       for up to 200 ms and A2DP dropped out. hci_bcm and hci_bcm4377 set
@@ -521,14 +525,14 @@ items:
   - id: brcmfmac-ps-timeout
     title: "Power save timeout"
     state: available
-    upstream: submitted
+    upstream: merged
     version: v1
     project: Linux kernel
     subsystem: Wi-Fi / brcmfmac
     authors:
       - deqrocks
     link: "https://lore.kernel.org/all/20261104151626.70737-1-dev@deq.rocks/"
-    updated: "2026-11-04"
+    updated: "2026-11-24"
     notes: >-
       brcmfmac used a 2 s power save timeout when NetworkManager set
       none. It now uses 200 ms, the macOS value on BCM4377. Idle power
@@ -536,20 +540,20 @@ items:
       W.
 
   - id: brcmfmac-bcm4364-ap-fwauth
-    title: "BCM4364 hotspot authentication"
+    title: "BCM4364 and BCM4377 hotspot authentication"
     state: available
     upstream: submitted
-    version: v1
+    version: v2
     project: Linux kernel
     subsystem: Wi-Fi / brcmfmac
     authors:
       - deqrocks
-    link: "https://lore.kernel.org/all/20261104151629.70790-1-dev@deq.rocks/"
-    updated: "2026-11-04"
+    link: "https://lore.kernel.org/all/20261118141024.92354-1-dev@deq.rocks/"
+    updated: "2026-11-18"
     notes: >-
-      The BCM4364 firmware handshake for its access point stalls and
-      clients drop after about 8 s. brcmfmac leaves the handshake to
-      wpa_supplicant or hostapd.
+      The firmware handshake for its access point stalls on the BCM4364
+      and BCM4377, for WPA2 and WPA3, and clients drop after about 8 s.
+      brcmfmac leaves the handshake to wpa_supplicant or hostapd.
 
   - id: t2-airshare
     title: "T2 AirShare (AirDrop and Quick Share)"
@@ -571,30 +575,30 @@ items:
     title: "AWDL on BCM4364 and BCM4377"
     state: available
     upstream: submitted
-    version: v1
+    version: v3
     project: Linux kernel
     subsystem: Wi-Fi / brcmfmac
     authors:
       - deqrocks
-    link: "https://lore.kernel.org/all/20261104151547.70333-1-dev@deq.rocks/"
-    updated: "2026-11-05"
+    link: "https://lore.kernel.org/all/20261127124104.233236-1-dev@deq.rocks/"
+    updated: "2026-11-27"
     notes: >-
       brcmfmac creates the AWDL interface, passes its firmware events to
       user space and carries data over awdl0. The t2-drop service drives
-      it as macOS does. Patch 1 is dropped for the same fix in Michael
-      Reeves' BCM4388 series, v2 follows on top of it.
+      it as macOS does. The vendor commands are the exception agreed for
+      AWDL, v3 covers the review of v2.
 
   - id: hci-bcm-le-scan
     title: "LE scanning on Broadcom controllers"
     state: available
     upstream: submitted
-    version: v2
+    version: v3
     project: Linux kernel
     subsystem: Bluetooth / btbcm
     authors:
       - deqrocks
-    link: "https://lore.kernel.org/all/20261105085750.120392-1-dev@deq.rocks/"
-    updated: "2026-11-05"
+    link: "https://lore.kernel.org/all/20261127132513.262754-1-dev@deq.rocks/"
+    updated: "2026-11-27"
     notes: >-
       The controllers set extra bits in the LE advertising report type
       and the kernel dropped those reports. Controller duplicate
@@ -604,20 +608,23 @@ items:
       AirDrop shows up within a second.
 
   - id: brcmfmac-bcm4364-ndoe
-    title: "BCM4364 ND offload off"
+    title: "BCM4355 and BCM4364 ND offload off"
     state: available
     upstream: submitted
-    version: v1
+    version: v3
     project: Linux kernel
     subsystem: Wi-Fi / brcmfmac
     authors:
       - deqrocks
-    link: "https://lore.kernel.org/all/20261104151620.70671-1-dev@deq.rocks/"
-    updated: "2026-11-04"
+      - AdityaGarg8
+    link: "https://lore.kernel.org/all/20261125152711.110005-1-dev@deq.rocks/"
+    updated: "2026-11-25"
     notes: >-
-      With ND offload on, IPv6 downloads dropped to about 55 Mbit/s.
-      brcmfmac keeps ARP and ND offload off on this chip while awake.
-      Closes t2linux/kernel#34 and T2-Debian-and-Ubuntu-Kernel#227.
+      With ND offload on, downloads dropped to about 55 Mbit/s on the
+      BCM4364 and about 50 Mbit/s on the BCM4355 of the MacBookAir8,1.
+      brcmfmac keeps ARP and ND offload off on these chips on Apple
+      boards while awake, as macOS does. Closes t2linux/kernel#34 and
+      T2-Debian-and-Ubuntu-Kernel#227.
 
   - id: brcmfmac-cold-resume
     title: "Cold resume after S3"
@@ -640,10 +647,41 @@ items:
       series, carried until merged:
       https://lore.kernel.org/all/20260925-brcm4388-submit-v1-5-b5cbc2cde2fb@gmail.com/
 
+  - id: brcmfmac-d3-ack-reload
+    title: "Firmware reload after a missing D3 ACK"
+    state: available
+    upstream: superseded
+    version: v1
+    project: Linux kernel
+    subsystem: Wi-Fi / brcmfmac
+    authors:
+      - deqrocks
+    link: "https://lore.kernel.org/all/20261104151616.70623-1-dev@deq.rocks/"
+    updated: "2026-11-18"
+    notes: >-
+      Superseded by the cold resume series above. Patch 3 reloads the
+      firmware after a resume through platform firmware and patch 4
+      drops the tx status wait on flowring delete.
+
+  - id: brcmfmac-bcm4377-d3-ack
+    title: "BCM4377 missing D3 ACK workaround"
+    state: available
+    upstream: superseded
+    version: v2
+    project: Linux kernel
+    subsystem: Wi-Fi / brcmfmac
+    authors:
+      - deqrocks
+    link: "https://lore.kernel.org/all/20261001085308.1688049-1-dev@deq.rocks/"
+    updated: "2026-11-18"
+    notes: >-
+      No longer needed. With the mailbox over the control ring from
+      Michael Reeves' BCM4388 series the BCM4377 acknowledges D3.
+
   - id: brcmfmac-bcm4364-antenna-sku
     title: "BCM4364/3 firmware selection without antenna SKU"
     state: available
-    upstream: submitted
+    upstream: merged
     version: v1
     project: Linux kernel
     subsystem: Wi-Fi / brcmfmac
@@ -662,13 +700,13 @@ items:
     title: "Cold resume after S3"
     state: available
     upstream: submitted
-    version: v2
+    version: v3
     project: Linux kernel
     subsystem: Bluetooth / hci_bcm4377
     authors:
       - deqrocks
-    link: "https://lore.kernel.org/all/20261111120248.21062-1-dev@deq.rocks/"
-    updated: "2026-11-11"
+    link: "https://lore.kernel.org/all/20261127132501.262651-1-dev@deq.rocks/"
+    updated: "2026-11-27"
     notes: >-
       The controller loses its firmware in S3. hci_bcm4377 now probes it
       again after such a resume and skips the ring teardown messages
@@ -678,13 +716,13 @@ items:
     title: "Probe with another controller present"
     state: available
     upstream: submitted
-    version: v2
+    version: v3
     project: Linux kernel
     subsystem: Bluetooth / hci_bcm4377
     authors:
       - deqrocks
-    link: "https://lore.kernel.org/all/20261111120248.21062-2-dev@deq.rocks/"
-    updated: "2026-11-11"
+    link: "https://lore.kernel.org/all/20261127132501.262651-2-dev@deq.rocks/"
+    updated: "2026-11-27"
     notes: >-
       With another controller on hci0, a USB dongle for example, probe
       returned the new index and the PCI core took it as success without
@@ -731,15 +769,30 @@ items:
     title: "Link power management"
     state: available
     upstream: submitted
-    version: v2
+    version: v3
     project: Linux kernel
     subsystem: Bluetooth / hci_bcm4377
     authors:
       - deqrocks
-    link: "https://lore.kernel.org/all/20261111120248.21062-4-dev@deq.rocks/"
-    updated: "2026-11-11"
+    link: "https://lore.kernel.org/all/20261127132501.262651-4-dev@deq.rocks/"
+    updated: "2026-11-27"
     notes: >-
       hci_bcm4377 kept ASPM off on the whole link to the Wi-Fi and
       Bluetooth chip because of a hardware erratum, which held the
       MacBookAir9,1 package at PC3. ASPM is now off only while the
       firmware boots. Acked by Sven Peter.
+
+  - id: card-reader-fix
+    title: "Card reader power management"
+    state: available
+    upstream: submitted
+    version: v1
+    project: Linux Kernel
+    subsystem: xHCI/USB
+    authors:
+      - byte
+    link: "https://lore.kernel.org/all/20261116231926.5891-1-atharvatiwarilinuxdev@gmail.com/"
+    updated: "2026-11-17"
+    notes: >-
+      We did not support cutting on/off power to the card reader
+      with this patch we add, and we get a slight decrease in power within suspend.

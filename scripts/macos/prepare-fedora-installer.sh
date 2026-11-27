@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 4f1sh3r <git@syn-flut.de>
+# Copyright (C) 2026 André Eikmeyer <andre.eikmeyer@kait2en.org>
 
 # Keep this script compatible with the Bash 3.2 shipped by macOS.
 set -Eeuo pipefail
@@ -222,7 +225,10 @@ check_touch_id() {
 			"${report:-bioutil failed}"
 		return 0
 	fi
-	templates=$(printf '%s\n' "$report" | grep -oE '[0-9]+ (biometric )?template' | grep -oE '^[0-9]+' | head -n1)
+	templates=$(printf '%s\n' "$report" |
+		{ grep -oE '[0-9]+ (biometric )?template' || true; } |
+		{ grep -oE '^[0-9]+' || true; } |
+		head -n1)
 	if [[ -z "$templates" ]]; then
 		printf 'Could not read the Touch ID enrollment count; continuing.\n'
 	elif ((templates == 0)); then

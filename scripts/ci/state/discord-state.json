@@ -75,47 +75,55 @@
     },
     "brcmfmac-bcm4364-txbf": {
       "message_id": "1567559777305764021",
-      "hash": "38b675ccc517a7d55e4327ed878781fc70f8dea59a818003df541561e0b8bd58"
+      "hash": "488a9c6119c31d5b3260d9153d0df58e01cc7b1cccb96c0902f57f9b77d64411"
     },
     "btbcm-acl-priority": {
       "message_id": "1567559781986603140",
-      "hash": "a10a8e410e82471243b8633dc82460326004367590f84a35534e4431a10ef576"
+      "hash": "a0917c9c740250ea47eb04323939904bb3ac13cbabcf7ef241d97466934c4a5b"
     },
     "brcmfmac-ps-timeout": {
       "message_id": "1567559786172649515",
-      "hash": "7b335653fe9d3fd7eb98347b6a7e6939a026eeef5573095cc30551e976824ccc"
+      "hash": "5dc038df208546e3fa1039ace8ed762571506f2b80fd51cb260153660db727b8"
     },
     "brcmfmac-bcm4364-ap-fwauth": {
       "message_id": "1567559795186204756",
-      "hash": "707a293a1d5590525516cf475b6464b584e08d8ca84396f4fbb0cd768b973c0c"
+      "hash": "bbd8f47af85a3fe7d6da9144db7fd3374e7e061b210bd1fcdaf04c898f9a7ce8"
     },
     "brcmfmac-awdl": {
       "message_id": "1567559799921713182",
-      "hash": "b41e682ae416bcf3b7e49915b038873b68fa2eb6600fa042b9f1e6a509c78454"
+      "hash": "e56689695c6f5f44d1bbaa4b92062f471ffdd8817b07dad2aedf0adcd45adfce"
     },
     "hci-bcm-le-scan": {
       "message_id": "1567559803453313107",
-      "hash": "f4093398777f5dd6064cde906e729e5a36aa39f59674e9d509346d84bf360240"
+      "hash": "98f43f1835513cad23057507abce3c1dad5f1a8141623d25101d93644b456acd"
     },
     "brcmfmac-bcm4364-ndoe": {
       "message_id": "1567559807760597002",
-      "hash": "c6fcec64072a09a41d1aed3666ac106a0b9c59a5336edcafb81abdb6d6278179"
+      "hash": "df107ff48a5b262a0e3b49d1b5eed26f2080fe71e42295e63b50dca6fe9adf99"
     },
     "brcmfmac-cold-resume": {
       "message_id": "1568654937867555029",
       "hash": "da7b8060167f875ad4d42f7d2cacea8da5a01e3c8f9db1be5974e46607f729dc"
     },
+    "brcmfmac-d3-ack-reload": {
+      "message_id": "1567559811908903124",
+      "hash": "7d8ab97596f7b572243fa8d59d45abf99948de925da682ef6f424aa668634a4f"
+    },
+    "brcmfmac-bcm4377-d3-ack": {
+      "message_id": "1550620841786740856",
+      "hash": "3240bd68b38a635f67384e2ae2bea47cc2e3a00128449fb3312eef564df6bed5"
+    },
     "brcmfmac-bcm4364-antenna-sku": {
       "message_id": "1570117115447476376",
-      "hash": "089350ed6f7cdcfccc73627c102795bccff782901960c86c492238d53070e50f"
+      "hash": "27af88889ad3a91b3e136ebf3387838ed3c3c848ef23765d1eebc3d400f4d21b"
     },
     "bluetooth-bcm4377-cold-resume": {
       "message_id": "1568654941910736956",
-      "hash": "1ea2e8cfa608c2dc4827e13367210cbe7961b4452daa106460e7fa422cc6efe7"
+      "hash": "3b63c88fc2cacb89c16d5c70f436b248ede37f946e079c29ebf9494938bba20b"
     },
     "bluetooth-bcm4377-register-index": {
       "message_id": "1568983322196185169",
-      "hash": "4cbb5708ae6ef92efb6a4dc76755ef66045a28070639506cc36af80d432c422d"
+      "hash": "c5e61e1cd05fe0d9c67d7ff5be05725b1df9768ffa8f798a74b05f5d4cfc5702"
     },
     "brcmfmac-flowring-delete": {
       "message_id": "1568654946235191326",
@@ -127,15 +135,11 @@
     },
     "bluetooth-bcm4377-aspm": {
       "message_id": "1570056621458067526",
-      "hash": "06e14e1a3e94cb530b2c1c4bc8d8da96598d6668e4375e6e0841ea7a2c7b7854"
+      "hash": "4e08cd8ddda6b77b574ce66c44cbe5647c66eb627ee58d4936b67b614f01c233"
     },
-    "brcmfmac-bcm4377-d3-ack": {
-      "message_id": "1550620841786740856",
-      "hash": "d1aa40106deee6e5967edd1389670e2fbb421b7969d59297b37253e5c013bc84"
-    },
-    "brcmfmac-d3-ack-reload": {
-      "message_id": "1567559811908903124",
-      "hash": "e7addf73bc7bfb7ff1ea1a47d5e6f14537fe975a325aadd135e3e4dc48c8e36d"
+    "card-reader-fix": {
+      "message_id": "1572031541599670292",
+      "hash": "38a4156e96c4692ccb6de957a53cc0db0934f1a63157373861c757223c79e06a"
     },
     "brcmfmac-fwcap-whole-words": {
       "message_id": "1567559789851050075",
