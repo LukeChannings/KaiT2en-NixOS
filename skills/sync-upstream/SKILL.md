@@ -268,7 +268,7 @@ nix eval --raw --impure --expr 'let p = (builtins.getFlake (toString ./.)).input
 ```
 
 Once it is not, delete the input, the module, the `*-zfs` packages
-(`kernel-zfs`, `gpu-runtime-pm-zfs`) and the check systems. Until
+(`kernel-zfs`, `gpu-runtime-pm-zfs`, `t2sep-zfs`) and the check systems. Until
 then the runtime series must still apply to the held-back kernel.
 gpu-runtime-pm does not apply as upstream ships it (rebased onto 7.3); the four
 entries that need it carry rebases in `patches/runtime/gpu-runtime-pm/7.2`,
@@ -355,7 +355,7 @@ not-consumed entry is a policy violation.
 | `modules/t2thunderbolt` | **retired upstream** (2026-11-15 sync, `RETIRED_MODULES`) for the patched in-tree driver — see the Thunderbolt row |
 | `scripts/fedora/install-dkms-modules.sh`, `rebuild-initramfs.sh` `EARLY_MODULES` | `loadModules` / `initrdModules` defaults |
 | `modules/apfs` | **dropped, following upstream** — point users at nixpkgs' apfs |
-| `modules/t2sep` | **not packaged** — upstream legacy (Touch ID moved to `t2-services/t2-touchid`) |
+| `modules/t2sep` | `t2sep` — packaged even though upstream keeps it in `LEGACY_MODULES` (`AUTOINSTALL="no"`): the SEP token minting behind `t2-services/t2-touchid` needs it built against our kernel. Also built against the held-back 7.2 kernel as `packages.t2sep-zfs`, because that is the series the SEP work runs on. Shipped but never loaded (no `MODULE_DEVICE_TABLE`, absent from `loadModules`/`initrdModules`) |
 
 Version bumps in any `dkms.conf` must land in the matching derivation.
 
@@ -435,7 +435,7 @@ enum + consider a new profile.
 
 `website/`, `data/`, `scripts/{ci,copr,macos,tests}`, `auto-installer/`,
 `packaging/` (incl. `packaging/lifecycle`, apart from the
-`configure_dsp_pipewire` semantics above), `apps/deprecated/`, `modules/t2sep`,
+`configure_dsp_pipewire` semantics above), `apps/deprecated/`,
 `third-party/` (only hex2hcd; unused), `assets/{plymouth,gdm,vornehm}` and the other
 logos (the "vornehm" GNOME/Firefox/Ptyxis theme with
 `scripts/fedora/install-vornehm.sh`), `scripts/fedora/{acpi-autofix.py, install-acpi-fixes.sh}` (runtime ACPI

@@ -198,6 +198,7 @@ impl Session {
         token: &[u8],
         device_group: &[u8],
     ) -> Result<i64> {
+        ensure!(token.is_empty() || token.len() == 16, "credential set must be 16 bytes");
         let body = proto::enroll_init(user_id, token, device_group);
         let reply = self.request(proto::command_payload_versioned(
             proto::ENROLL_MODE,
@@ -232,11 +233,12 @@ impl Session {
     /// descriptor layout is read from the SEP rather than decoded field by
     /// field, so this path stays unverified until a real token lets it run.
     pub fn save_catacomb_component(&mut self, component: &[u8]) -> Result<Vec<u8>> {
-        let prepare = self.command(proto::PREPARE_SAVE_CATACOMB, 0, component, 4)?;
+        ensure!(component.len() == 24, "catacomb component must be 24 bytes");
+        let prepare = self.request(proto::command_payload_versioned(proto::PREPARE_SAVE_CATACOMB, 2, 0, component, 4))?;
         ensure!(proto::is_ok(&prepare), "PrepareSaveCatacomb rejected: {:#x}", proto::status(&prepare) as u32);
-        let complete = self.command(proto::COMPLETE_SAVE_CATACOMB, 0, component, proto::OOL_MAX as u32)?;
+        let complete = self.request(proto::command_payload_versioned(proto::COMPLETE_SAVE_CATACOMB, 2, 0, component, proto::OOL_MAX as u32))?;
         let blob = proto::data(&complete)?;
-        let confirm = self.command(proto::CONFIRM_SAVE_CATACOMB, 0, component, 0)?;
+        let confirm = self.request(proto::command_payload_versioned(proto::CONFIRM_SAVE_CATACOMB, 2, 0, component, 0))?;
         ensure!(proto::is_ok(&confirm), "ConfirmSaveCatacomb rejected: {:#x}", proto::status(&confirm) as u32);
         Ok(blob)
     }

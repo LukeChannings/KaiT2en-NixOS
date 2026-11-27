@@ -26,6 +26,14 @@ struct t2sep_exchange {
 	__u64 response;
 };
 
+/* Extended exchange preserves the original ioctl and reports signed scrd status. */
+struct t2sep_exchange_v2 {
+	struct t2sep_exchange exchange;
+	__s32 sep_status;
+	__u32 reserved;
+};
+
+#define T2SEP_IOC_EXCHANGE_V2 _IOWR(T2SEP_IOC_MAGIC, 1, struct t2sep_exchange_v2)
 #define T2SEP_IOC_EXCHANGE _IOWR(T2SEP_IOC_MAGIC, 0, struct t2sep_exchange)
 
 #endif /* T2SEP_UAPI_H */
