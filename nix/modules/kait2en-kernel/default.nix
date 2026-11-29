@@ -346,9 +346,18 @@ in
 
       package = lib.mkOption {
         type = lib.types.package;
-        default = config.boot.kernelPackages.apfs;
-        defaultText = lib.literalExpression "config.boot.kernelPackages.apfs";
-        description = "The apfs module package, built against the running kernel.";
+        default = pkgs.callPackage ../../pkgs/apfs-t2/package.nix {
+          apfs = config.boot.kernelPackages.apfs;
+        };
+        defaultText = lib.literalExpression "the T2-crypto-patched apfs (nix/pkgs/apfs-t2) built against config.boot.kernelPackages.apfs";
+        description = ''
+          The apfs module package, built against the running kernel. Defaults to
+          the KaiT2en T2 inline-AES variant (nix/pkgs/apfs-t2): identical to
+          nixpkgs' `apfs` unless mounted with `-o t2vek=,t2base=`, in which case
+          it reads the hardware-encrypted internal macOS data volume via the
+          patched nvme's inline-crypto READ (touch-id-re Plan 39 M3). Override
+          with `config.boot.kernelPackages.apfs` for the stock driver.
+        '';
       };
     };
 

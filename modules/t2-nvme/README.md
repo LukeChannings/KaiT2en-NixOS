@@ -56,3 +56,14 @@ the **previous generation** at the bootloader. To disable permanently, drop
 modinfo nvme | grep filename   # -> .../updates/nvme.ko
 sudo t2-apfs-decrypt --key wrapped-media-key-64.bin --oracle keylocker.bin
 ```
+
+## `0002-nvme-t2-crypto-kernel-export.patch` — in-kernel API for linux-apfs-rw
+
+Adds `t2nvme_crypto_read_kern(bdev, slba, nlb, cdw13, cdw14, key64, buf, len)`
+(EXPORT_SYMBOL_GPL): the same read-only inline-crypto READ as
+`NVME_IOCTL_CRYPTO_IO`, but issued into a **kernel** buffer (`blk_rq_map_kern`),
+with multipath-aware namespace resolution from the block_device. This lets the
+T2-crypto `apfs` driver (`nix/pkgs/apfs-t2`, linux-apfs-rw) mount the
+hardware-encrypted internal macOS data volume read-only — the kernel counterpart
+of the patched apfs-fuse (touch-id-re Plan 39 M3). `apfs` references the symbol
+weakly, so it is an optional, decoupled dependency.

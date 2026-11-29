@@ -26,6 +26,7 @@ let
     cp ${./Makefile} $out/Makefile
     cp ${./nvme_t2_crypto.h} $out/nvme_t2_crypto.h
     patch -d $out -p1 < ${./0001-nvme-t2-ans2-crypto-read.patch}
+    patch -d $out -p1 < ${./0002-nvme-t2-crypto-kernel-export.patch}
   '';
 in
 buildKernelModule {

@@ -62,13 +62,18 @@
   # the raw block device / an image — so they are useful for inspecting the
   # macOS container even without the filesystem driver loaded.
   #
-  # The matching kernel driver (nixpkgs' `config.boot.kernelPackages.apfs`) is
-  # deliberately NOT wired in here: it does not compile against the 7.3 series
-  # this profile boots. The 7.3 kernel dropped the unused `bool excl` argument
-  # from `inode_operations.create`, and apfs 0.3.21 still defines
-  # `apfs_create()` with it, so the module fails modpost. It builds fine on
-  # 7.2, i.e. under `hardware.kait2en.zfs`. See the `loadModules` description
-  # in ../modules/kait2en-kernel for the rest of the APFS story.
+  # The matching kernel driver is `hardware.kait2en.apfs` (enabled by default
+  # below the 7.3 series — i.e. under `hardware.kait2en.zfs`, which pins 7.2 —
+  # and asserted off on 7.3, where apfs 0.3.21+ fails modpost: 7.3 dropped the
+  # unused `bool excl` arg from `inode_operations.create` while apfs still
+  # defines `apfs_create()` with it). Its package defaults to the KaiT2en
+  # **T2 inline-AES** variant (nix/pkgs/apfs-t2): byte-identical to upstream
+  # unless mounted `-o t2vek=<wrapped VEK>,t2base=<part first-LBA>`, in which
+  # case it reads the hardware-encrypted internal macOS *data* volume read-only
+  # through the patched nvme's inline-crypto READ (touch-id-re Plan 39 M3 —
+  # the kernel counterpart of the patched apfs-fuse; see nix/pkgs/apfs-t2).
+  # See the `loadModules` description in ../modules/kait2en-kernel for the rest
+  # of the APFS story.
   environment.systemPackages = [ pkgs.apfsprogs ];
 
   # T2 ANS2 inline-AES crypto read (touch-id-re Plan 39, M4): teaches nvme a
