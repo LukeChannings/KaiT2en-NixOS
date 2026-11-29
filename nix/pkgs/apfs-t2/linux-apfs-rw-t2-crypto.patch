@@ -1,6 +1,6 @@
-diff -ruN apfs-pristine/apfs.h apfs-work/apfs.h
+diff -ruN /tmp/apfs-pristine/apfs.h /tmp/apfs-work/apfs.h
 --- a/apfs.h	2026-11-29 18:16:51.750301605 +0000
-+++ b/apfs.h	2026-11-29 18:16:20.724789320 +0000
++++ b/apfs.h	2026-11-29 19:56:15.631335949 +0000
 @@ -410,6 +410,15 @@
  	struct inode *s_private_dir;	/* Inode for the private directory */
  	struct work_struct s_orphan_cleanup_work;
@@ -17,7 +17,7 @@ diff -ruN apfs-pristine/apfs.h apfs-work/apfs.h
  };
  
  static inline struct apfs_sb_info *APFS_SB(struct super_block *sb)
-@@ -1145,6 +1154,21 @@
+@@ -1145,6 +1154,22 @@
  extern int apfs_obj_verify_csum(struct super_block *sb, struct buffer_head *bh);
  extern void apfs_obj_set_csum(struct super_block *sb, struct apfs_obj_phys *obj);
  extern int apfs_multiblock_verify_csum(char *object, u32 size);
@@ -31,6 +31,7 @@ diff -ruN apfs-pristine/apfs.h apfs-work/apfs.h
 +}
 +extern bool apfs_t2_crypto_enabled(struct super_block *sb);
 +extern int apfs_t2_parse_vek(struct apfs_sb_info *sbi, const char *str);
++extern int apfs_t2_read_vek_file(struct apfs_sb_info *sbi, const char *path);
 +extern int apfs_t2_crypto_read_block(struct super_block *sb, u64 bno, u32 tweak,
 +				    void *buf);
 +extern void apfs_t2_decrypt_object(struct super_block *sb, u64 bno,
@@ -39,7 +40,7 @@ diff -ruN apfs-pristine/apfs.h apfs-work/apfs.h
  extern void apfs_multiblock_set_csum(char *object, u32 size);
  extern int apfs_create_cpm_block(struct super_block *sb, u64 bno, struct buffer_head **bh_p);
  extern int apfs_create_cpoint_map(struct super_block *sb, struct apfs_checkpoint_map_phys *cpm, struct apfs_obj_phys *obj, u64 bno, u32 size);
-diff -ruN apfs-pristine/extents.c apfs-work/extents.c
+diff -ruN /tmp/apfs-pristine/extents.c /tmp/apfs-work/extents.c
 --- a/extents.c	2026-11-29 18:16:51.751301621 +0000
 +++ b/extents.c	2026-11-29 19:03:44.534751879 +0000
 @@ -9,15 +9,6 @@
@@ -100,7 +101,7 @@ diff -ruN apfs-pristine/extents.c apfs-work/extents.c
  		if (log_bno == logical_start_block)
  			off_in_block = offset & (sb->s_blocksize - 1);
  		else
-diff -ruN apfs-pristine/inode.c apfs-work/inode.c
+diff -ruN /tmp/apfs-pristine/inode.c /tmp/apfs-work/inode.c
 --- a/inode.c	2026-11-29 18:16:51.751301621 +0000
 +++ b/inode.c	2026-11-29 18:16:20.726789355 +0000
 @@ -31,6 +31,11 @@
@@ -134,7 +135,7 @@ diff -ruN apfs-pristine/inode.c apfs-work/inode.c
  	mpage_readahead(rac, apfs_get_block);
  }
  
-diff -ruN apfs-pristine/Makefile apfs-work/Makefile
+diff -ruN /tmp/apfs-pristine/Makefile /tmp/apfs-work/Makefile
 --- a/Makefile	2026-11-29 18:16:51.750301605 +0000
 +++ b/Makefile	2026-11-29 18:16:20.726789355 +0000
 @@ -11,7 +11,7 @@
@@ -146,7 +147,7 @@ diff -ruN apfs-pristine/Makefile apfs-work/Makefile
  
  # If you want mounts to be writable by default, run the build as:
  #   make APFS_CONFIG=-DCONFIG_APFS_RW_ALWAYS
-diff -ruN apfs-pristine/object.c apfs-work/object.c
+diff -ruN /tmp/apfs-pristine/object.c /tmp/apfs-work/object.c
 --- a/object.c	2026-11-29 18:16:51.751301621 +0000
 +++ b/object.c	2026-11-29 18:16:20.727789372 +0000
 @@ -246,6 +246,14 @@
@@ -164,38 +165,40 @@ diff -ruN apfs-pristine/object.c apfs-work/object.c
  	obj = (struct apfs_obj_phys *)bh->b_data;
  	type = le32_to_cpu(obj->o_type);
  	ASSERT(!(type & APFS_OBJ_EPHEMERAL));
-diff -ruN apfs-pristine/super.c apfs-work/super.c
+diff -ruN /tmp/apfs-pristine/super.c /tmp/apfs-work/super.c
 --- a/super.c	2026-11-29 18:16:51.752301637 +0000
-+++ b/super.c	2026-11-29 18:16:20.727789372 +0000
++++ b/super.c	2026-11-29 19:56:26.824460211 +0000
 @@ -1207,7 +1207,8 @@
  };
  
  enum {
 -	Opt_readwrite, Opt_cknodes, Opt_uid, Opt_gid, Opt_vol, Opt_snap, Opt_tier2, Opt_err,
 +	Opt_readwrite, Opt_cknodes, Opt_uid, Opt_gid, Opt_vol, Opt_snap, Opt_tier2,
-+	Opt_t2vek, Opt_t2base, Opt_err,
++	Opt_t2vek, Opt_t2base, Opt_t2vekfile, Opt_err,
  };
  
  #if LINUX_VERSION_CODE < KERNEL_VERSION(7, 0, 0)
-@@ -1219,6 +1220,8 @@
+@@ -1219,6 +1220,9 @@
  	{Opt_vol, "vol=%u"},
  	{Opt_snap, "snap=%s"},
  	{Opt_tier2, "tier2=%s"},
 +	{Opt_t2vek, "t2vek=%s"},
 +	{Opt_t2base, "t2base=%s"},
++	{Opt_t2vekfile, "t2vekfile=%s"},
  	{Opt_err, NULL}
  };
  #else
-@@ -1230,6 +1233,8 @@
+@@ -1230,6 +1234,9 @@
  	fsparam_u32	("vol",		Opt_vol),
  	fsparam_string	("snap",	Opt_snap),
  	fsparam_string	("tier2",	Opt_tier2),
 +	fsparam_string	("t2vek",	Opt_t2vek),
 +	fsparam_string	("t2base",	Opt_t2base),
++	fsparam_string	("t2vekfile",	Opt_t2vekfile),
  	{}
  };
  #endif
-@@ -1284,6 +1289,8 @@
+@@ -1284,6 +1291,8 @@
  	sbi->s_snap_name = NULL;
  	sbi->s_tier2_path = NULL;
  	sbi->s_mount_opt = 0;
@@ -204,7 +207,7 @@ diff -ruN apfs-pristine/super.c apfs-work/super.c
  #ifdef CONFIG_APFS_RW_ALWAYS
  	/* Still risky, but some packagers want writable mounts by default */
  	sbi->s_mount_opt |= APFS_READWRITE;
-@@ -1371,6 +1378,28 @@
+@@ -1371,6 +1380,39 @@
  			if (!sbi->s_tier2_path)
  				return -ENOMEM;
  			break;
@@ -230,10 +233,21 @@ diff -ruN apfs-pristine/super.c apfs-work/super.c
 +				return r;
 +			break;
 +		}
++		case Opt_t2vekfile: {
++			char *s = match_strdup(&args[0]);
++			int r;
++			if (!s)
++				return -ENOMEM;
++			r = apfs_t2_read_vek_file(sbi, s);
++			kfree(s);
++			if (r)
++				return r;
++			break;
++		}
  		default:
  			apfs_warn(NULL, "invalid mount option %s", p);
  			return -EINVAL;
-@@ -1427,6 +1456,16 @@
+@@ -1427,6 +1469,22 @@
  		if (!sbi->s_tier2_path)
  			return -ENOMEM;
  		break;
@@ -247,13 +261,19 @@ diff -ruN apfs-pristine/super.c apfs-work/super.c
 +		if (kstrtou64(param->string, 0, &sbi->s_t2_part_base))
 +			return -EINVAL;
 +		break;
++	case Opt_t2vekfile: {
++		int r = apfs_t2_read_vek_file(sbi, param->string);
++		if (r)
++			return r;
++		break;
++	}
  	default:
  		return -EINVAL;
  	}
-diff -ruN apfs-pristine/t2crypto.c apfs-work/t2crypto.c
+diff -ruN /tmp/apfs-pristine/t2crypto.c /tmp/apfs-work/t2crypto.c
 --- a/t2crypto.c	1970-01-01 01:00:00.000000000 +0100
-+++ b/t2crypto.c	2026-11-29 19:00:30.152032644 +0000
-@@ -0,0 +1,238 @@
++++ b/t2crypto.c	2026-11-29 19:56:12.436300299 +0000
+@@ -0,0 +1,273 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Apple T2 inline-AES read support for linux-apfs-rw (KaiT2en / Plan 39 M3).
@@ -286,6 +306,7 @@ diff -ruN apfs-pristine/t2crypto.c apfs-work/t2crypto.c
 +#include <linux/blkdev.h>
 +#include <linux/highmem.h>
 +#include <linux/slab.h>
++#include <linux/fs.h>
 +#include "apfs.h"
 +
 +/*
@@ -350,6 +371,40 @@ diff -ruN apfs-pristine/t2crypto.c apfs-work/t2crypto.c
 +		return -EINVAL;
 +	sbi->s_t2_crypto = true;
 +	return 0;
++}
++
++/*
++ * Read the 64-byte SEP-wrapped VEK from a file (the t2vekfile= mount option),
++ * so the secret stays out of the world-readable nix store / fstab and can be
++ * provisioned by sops/agenix as a root-only file. Accepts either 64 raw bytes
++ * (the op-0x41 wrapped form, magic 61 b0 01 00) or 128 hex chars. Returns 0 on
++ * success.
++ */
++int apfs_t2_read_vek_file(struct apfs_sb_info *sbi, const char *path)
++{
++	struct file *filp;
++	char tmp[160];
++	loff_t pos = 0;
++	ssize_t n;
++
++	filp = filp_open(path, O_RDONLY, 0);
++	if (IS_ERR(filp))
++		return PTR_ERR(filp);
++	n = kernel_read(filp, tmp, sizeof(tmp) - 1, &pos);
++	filp_close(filp, NULL);
++	if (n < 0)
++		return n;
++
++	/* Binary 64-byte wrapped VEK (starts with the 0x0001b061 header). */
++	if (n >= 64 && tmp[0] == (char)0x61 && tmp[1] == (char)0xb0 &&
++	    tmp[2] == (char)0x01 && tmp[3] == (char)0x00) {
++		memcpy(sbi->s_t2_vek, tmp, 64);
++		sbi->s_t2_crypto = true;
++		return 0;
++	}
++	/* Otherwise treat it as a hex string (trailing newline/space ignored). */
++	tmp[n] = '\0';
++	return apfs_t2_parse_vek(sbi, tmp);
 +}
 +
 +/*
