@@ -13,6 +13,27 @@
 let
   buildKernelModule = args: callPackage ./../nix/kernel-module.nix { inherit kernel; } args;
 
+  cleanModuleSource =
+    src:
+    lib.cleanSourceWith {
+      inherit src;
+      filter =
+        path: type:
+        let
+          base = baseNameOf (toString path);
+        in
+        lib.cleanSourceFilter path type
+        && !(
+          lib.hasSuffix ".ko" base
+          || lib.hasSuffix ".mod" base
+          || lib.hasSuffix ".mod.c" base
+          || lib.hasSuffix ".cmd" base
+          || base == "Module.symvers"
+          || base == "modules.order"
+          || base == ".tmp_versions"
+        );
+    };
+
   # The plain modules: a single `.c` compiled by their own Makefile's default
   # target. Source is the module subdirectory.
   mkSimple =
@@ -30,12 +51,12 @@ let
         meta
         extraPostPatch
         ;
-      src = lib.cleanSource (./. + "/${dir}");
+      src = cleanModuleSource (./. + "/${dir}");
     };
 
   # The out-of-tree AVE and Sidecar drivers, which upstream keeps with their
   # userspace in t2-services/t2-ave and builds into the bridge package.
-  t2AveKernelSrc = lib.cleanSource ../t2-services/t2-ave/kernel;
+  t2AveKernelSrc = cleanModuleSource ../t2-services/t2-ave/kernel;
 in
 {
   # The T2 bridge stack, which replaced the t2bce_* split (dma, core, vhci,
@@ -51,7 +72,7 @@ in
   apple-t2-bridge = buildKernelModule {
     pname = "apple-t2-bridge";
     version = "0.1";
-    src = lib.cleanSource ./apple-t2-bridge;
+    src = cleanModuleSource ./apple-t2-bridge;
     extraPostPatch = ''
       for sub in t2-ave t2-sidecar; do
         cp -r ${t2AveKernelSrc}/"$sub" "$sub"
@@ -127,14 +148,27 @@ in
     meta.description = "Apple T2 Touch Bar HID, USB config selector, backlight and keyboard drivers";
   };
 
+  t2sep = mkSimple {
+    pname = "t2sep";
+    version = "0.8";
+    meta.description = "Apple T2 SEP mailbox transport (AppleKeyStore/Credential Manager over BAR4 + OOL DMA)";
+  };
+
+  # Patched nvme (PCI) + nvme-core for the Apple T2 ANS2 inline-AES crypto read
+  # (touch-id-re Plan 39). Unlike the mkSimple modules this does not vendor its
+  # source: package.nix stages drivers/nvme/host/* from the booted kernel's
+  # kernel.src, applies the patch, and installs the two .ko into updates/ so
+  # they OVERRIDE the in-tree nvme / nvme-core (depmod ranks updates/ above
+  # kernel/). Read-only (adds NVME_IOCTL_CRYPTO_IO; rejects non-READ opcodes;
+  # normal I/O unchanged). Experimental; included in the default module set so
+  # `t2-apfs-decrypt` works -- drop it from hardware.kait2en.modulePackages to
+  # fall back to the stock nvme.
+  t2-nvme = callPackage ./t2-nvme/package.nix { inherit kernel buildKernelModule; };
+
   # NOTE: `t2thunderbolt` was retired upstream: the patched in-tree
   # thunderbolt driver (patches/runtime/thunderbolt, scripts/fedora/
   # install-thunderbolt.sh) replaces it -- see nix/pkgs/thunderbolt and
   # hardware.kait2en.thunderbolt.
-  #
-  # NOTE: `modules/t2sep` is deliberately not packaged: upstream lists it under
-  # LEGACY_MODULES (install-dkms-modules.sh removes it; AUTOINSTALL="no").
-  # Touch ID moved to the userspace t2-touchid service over the T2 bridge link.
   #
   # NOTE: the out-of-tree `apfs` (linux-apfs-rw) driver was dropped when
   # upstream (super/main) deleted `modules/apfs`. NixOS users who must mount

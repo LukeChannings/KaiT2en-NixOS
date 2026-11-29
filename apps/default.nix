@@ -30,6 +30,10 @@ in
   t2-airshare = callPackage ./t2-airshare/package.nix { inherit branding; };
   t2-truetone = callPackage ./t2-truetone/package.nix { };
 
+  # Plan 39 M2: T2 ANS2 inline-AES crypto-read tracer (CLI, read-only).
+  # Needs the nvme patch patches/currently-testing/nvme-t2-ans2-crypto-read.
+  t2-apfs-decrypt = callPackage ./t2-apfs-decrypt/package.nix { };
+
   # dsp/ (host-side PipeWire/WirePlumber speaker + mic DSP).
   t2-dsp = callPackage ../dsp/package.nix { };
 

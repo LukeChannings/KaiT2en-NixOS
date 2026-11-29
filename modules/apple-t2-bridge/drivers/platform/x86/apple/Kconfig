@@ -15,3 +15,17 @@ config APPLE_T2_BRIDGE
 
 	  To compile this driver as a module, choose M here: the module will
 	  be called apple-t2-bridge.
+
+config APPLE_T2_EFFACEABLE
+	tristate "Apple T2 effaceable-storage reader (read-only)"
+	depends on APPLE_T2_BRIDGE
+	select AUXILIARY_BUS
+	help
+	  Read-only reader for the T2's NOR effaceable-storage lockers over the
+	  Bridge Controller's Buffer Copy Engine. Exposes the raw unit and the
+	  wrapped APFS media-key locker ("MODKEY") under debugfs for an
+	  interoperable Linux APFS mount of an owner's own encrypted volume. It
+	  issues only the effaceable READ command; it never writes/erases.
+
+	  To compile this driver as a module, choose M here: the module will
+	  be called apple-t2-effaceable.

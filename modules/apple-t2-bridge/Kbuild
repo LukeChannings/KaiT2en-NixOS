@@ -5,6 +5,7 @@
 # matches the kernel tree, so the sources map 1:1 onto upstream patches.
 
 export CONFIG_APPLE_T2_BRIDGE := m
+export CONFIG_APPLE_T2_EFFACEABLE := m
 export CONFIG_USB_APPLE_T2_VHCI := m
 export CONFIG_SND_APPLE_T2 := m
 

@@ -27,6 +27,8 @@ pub const EVENT_STATS: u32 = 0xe3ff_8004;
 
 pub const STATUS_FINGER_DOWN: u32 = 63;
 pub const STATUS_FINGER_UP: u32 = 64;
+pub const STATUS_REQUEST_FINGER_OFF: u32 = 74;
+pub const STATUS_REQUEST_TOPOLOGY: u32 = 355;
 
 pub const MATCH_INIT_SIZE: usize = 68;
 pub const IDENTITY_RECORD_SIZE: usize = 20;
@@ -81,6 +83,16 @@ pub const GET_BIO_DEVICE_INFO: u16 = 84; // in 20, out 83
 /// was seen at exactly 68.
 pub const ENROLL_INIT_SIZE: usize = MATCH_INIT_SIZE;
 
+pub fn catacomb_user(uid: u32) -> [u8; 24] {
+    let mut component = [0; 24];
+    component[..4].copy_from_slice(&uid.to_le_bytes());
+    component
+}
+
+pub fn catacomb_master() -> [u8; 24] {
+    catacomb_user(u32::MAX)
+}
+
 /* The bit values of these match flags are NOT known:
  * kMatchingFlagMatchForUnlock, kMatchingFlagMatchForCredentialSet and
  * kMatchingFlagMatchForExtendEnrollment. Flags 0 is the plain verify and sets
@@ -119,18 +131,18 @@ pub fn command_payload_versioned(
 /// The 40-byte `authData` struct that authorises an enrollment or a
 /// credential-bound match: `{ u32 usingAuthToken; u32 tokenLength; u8 token[32] }`.
 /// Named by the ObjC type encoding `{?="usingAuthToken"I"tokenLength"I"token"[32C]}`
-/// in biometrickitd. The token is the 16-byte AppleKeyStore unlock token minted
-/// on passcode validation; without it the SEP rejects enroll with -3.
+/// in biometrickitd. Enrollment uses an externalized 16-byte credential set
+/// authorized by passcode validation; without it the SEP rejects enroll with -3.
 pub const AUTH_DATA_SIZE: usize = 40;
 pub const AUTH_TOKEN_CAP: usize = 32;
 
-pub fn auth_data(token: &[u8]) -> Vec<u8> {
+/// Encode an externalized credential set, not a BKOptionEnrollWithAuthToken.
+/// Empty is allowed for the diagnostic unauthenticated enrollment request.
+pub fn auth_data_credset(credset: &[u8]) -> Vec<u8> {
+    assert!(credset.is_empty() || credset.len() == 16, "credential set must be 16 bytes");
     let mut buf = vec![0u8; AUTH_DATA_SIZE];
-    let using = if token.is_empty() { 0u32 } else { 1u32 };
-    buf[0..4].copy_from_slice(&using.to_le_bytes());
-    buf[4..8].copy_from_slice(&(token.len() as u32).to_le_bytes());
-    let n = token.len().min(AUTH_TOKEN_CAP);
-    buf[8..8 + n].copy_from_slice(&token[..n]);
+    buf[4..8].copy_from_slice(&(credset.len() as u32).to_le_bytes());
+    buf[8..8 + credset.len()].copy_from_slice(credset);
     buf
 }
 
@@ -148,7 +160,7 @@ pub fn enroll_init(user_id: u32, token: &[u8], device_group: &[u8]) -> Vec<u8> {
     let mut buf = vec![0u8; ENROLL_INIT_SIZE];
     // buf[0..4] processedFlags stays 0.
     buf[4..8].copy_from_slice(&user_id.to_le_bytes());
-    buf[8..8 + AUTH_DATA_SIZE].copy_from_slice(&auth_data(token));
+    buf[8..8 + AUTH_DATA_SIZE].copy_from_slice(&auth_data_credset(token));
     let n = device_group.len().min(ENROLL_DEVICE_GROUP_SIZE);
     buf[48..48 + n].copy_from_slice(&device_group[..n]);
     buf
