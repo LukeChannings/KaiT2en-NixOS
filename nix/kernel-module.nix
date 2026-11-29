@@ -38,6 +38,11 @@
   nativeBuildInputs ? [ ],
   extraPostPatch ? "",
   meta ? { },
+  # Subdirectory of lib/modules/<ver> to install the .ko files into. Defaults
+  # to `misc` (a plain add-on module). Use `updates` for a module that must
+  # OVERRIDE an in-tree one of the same name: depmod ranks updates/ above
+  # kernel/, so modprobe and the initrd pick ours (e.g. t2-nvme over nvme).
+  moduleSubdir ? "misc",
 }:
 
 let
@@ -84,7 +89,7 @@ stdenv.mkDerivation {
   installPhase = ''
     runHook preInstall
 
-    dest="$out/lib/modules/${modDirVersion}/misc"
+    dest="$out/lib/modules/${modDirVersion}/${moduleSubdir}"
     mkdir -p "$dest"
 
     found=0

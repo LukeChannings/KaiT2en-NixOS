@@ -1,0 +1,147 @@
+diff --git a/ioctl.c b/ioctl.c
+index 76596cb..5da3952 100644
+--- a/ioctl.c
++++ b/ioctl.c
+@@ -6,6 +6,7 @@
+ #include <linux/blk-integrity.h>
+ #include <linux/ptrace.h>	/* for force_successful_syscall_return */
+ #include <linux/nvme_ioctl.h>
++#include "nvme_t2_crypto.h"
+ #include <linux/io_uring/cmd.h>
+ #include "nvme.h"
+ 
+@@ -614,6 +615,70 @@ struct nvme_user_io32 {
+ #define NVME_IOCTL_SUBMIT_IO32	_IOW('N', 0x42, struct nvme_user_io32)
+ #endif /* COMPAT_FOR_U64_ALIGNMENT */
+ 
++/*
++ * Apple T2 ANS2 inline-AES crypto read (KaiT2en).  Read-only by construction:
++ * only NVMe READ (0x02) is accepted and no write/admin opcode can be issued.
++ * Builds a standard READ with the crypto selector in CDW13 and attaches the
++ * 64B wrapped key to the request; nvme_sq_copy_cmd() packs it into the
++ * 128-byte SQE for the ANS2 engine.
++ */
++static int nvme_crypto_io_cmd(struct nvme_ns *ns, void __user *argp)
++{
++	struct nvme_crypto_io io;
++	struct nvme_command c;
++	struct request *req;
++	struct bio *bio = NULL;
++	u32 dsmgmt;
++	int ret;
++
++	if (!capable(CAP_SYS_ADMIN))
++		return -EACCES;
++	if (copy_from_user(&io, argp, sizeof(io)))
++		return -EFAULT;
++	/* Read-only path: reject everything but a plain NVMe read. */
++	if (io.opcode != nvme_cmd_read)
++		return -EINVAL;
++	if (io.security_mode > 3 || io.key_tag > 15 || io.rsvd3)
++		return -EINVAL;
++	if (!io.data_len || io.data_len > (1u << 20))
++		return -EINVAL;
++
++	/* CDW13: keyTag[3:0] | securityMode[10:8] | wrapped[12] */
++	dsmgmt = (u32)io.key_tag
++	       | ((u32)io.security_mode << 8)
++	       | ((u32)(io.security_mode == 3 ? 1 : 0) << 12);
++
++	memset(&c, 0, sizeof(c));
++	c.rw.opcode = nvme_cmd_read;
++	c.rw.nsid   = cpu_to_le32(ns->head->ns_id);
++	c.rw.slba   = cpu_to_le64(io.slba);
++	c.rw.length = cpu_to_le16(io.nlb);	/* 0-based */
++	c.rw.dsmgmt = cpu_to_le32(dsmgmt);
++
++	req = nvme_alloc_user_request(ns->queue, &c, 0, 0);
++	if (IS_ERR(req))
++		return PTR_ERR(req);
++	req->timeout = 0;
++	ret = nvme_map_user_request(req, io.addr, io.data_len, NULL, 0,
++				    NULL, 0);
++	if (ret)
++		goto out;
++	bio = req->bio;
++
++	/* Attach the wrapped key for the 128-byte SQE (mode 3 = 64B wrapped). */
++	if (io.security_mode == 3) {
++		memcpy(nvme_req(req)->crypto_key, io.key, 64);
++		nvme_req(req)->crypto_klen = 64;
++	}
++
++	ret = nvme_execute_rq(req, false);
++	if (bio)
++		blk_rq_unmap_user(bio);
++out:
++	blk_mq_free_request(req);
++	return ret;
++}
++
+ static int nvme_ns_ioctl(struct nvme_ns *ns, unsigned int cmd,
+ 		void __user *argp, unsigned int flags, bool open_for_write)
+ {
+@@ -639,6 +704,8 @@ static int nvme_ns_ioctl(struct nvme_ns *ns, unsigned int cmd,
+ 	case NVME_IOCTL_IO64_CMD:
+ 		return nvme_user_cmd64(ns->ctrl, ns, argp, flags,
+ 				       open_for_write);
++	case NVME_IOCTL_CRYPTO_IO:
++		return nvme_crypto_io_cmd(ns, argp);
+ 	default:
+ 		return -ENOTTY;
+ 	}
+diff --git a/nvme.h b/nvme.h
+index 47e52a2..8947b40 100644
+--- a/nvme.h
++++ b/nvme.h
+@@ -256,6 +256,13 @@ struct nvme_request {
+ 	unsigned long		start_time;
+ #endif
+ 	struct nvme_ctrl	*ctrl;
++	/*
++	 * Apple T2 ANS2 inline-AES crypto read (KaiT2en).  When crypto_klen
++	 * == 64 a wrapped key is packed into the 128-byte I/O SQE; see
++	 * nvme_sq_copy_cmd() and nvme_crypto_io_cmd().  Read-only path.
++	 */
++	u16			crypto_klen;
++	u8			crypto_key[64];
+ };
+ 
+ /*
+diff --git a/pci.c b/pci.c
+index 8c9826e..ed8aa81 100644
+--- a/pci.c
++++ b/pci.c
+@@ -736,8 +736,30 @@ static inline void nvme_write_sq_db(struct nvme_queue *nvmeq, bool write_sq)
+ static inline void nvme_sq_copy_cmd(struct nvme_queue *nvmeq,
+ 				    struct nvme_command *cmd)
+ {
+-	memcpy(nvmeq->sq_cmds + (nvmeq->sq_tail << nvmeq->sqes),
+-		absolute_pointer(cmd), sizeof(*cmd));
++	void *slot = nvmeq->sq_cmds + (nvmeq->sq_tail << nvmeq->sqes);
++
++	memcpy(slot, absolute_pointer(cmd), sizeof(*cmd));
++	/*
++	 * Apple T2 ANS2 controllers (NVME_QUIRK_128_BYTES_SQES) use 128-byte
++	 * I/O SQEs.  Bytes 64..127 carry an inline wrapped key for the
++	 * hardware inline AES-XTS engine, matching macOS IONVMeFamily
++	 * AppleNVMeRequest::BuildCommandReadStruct (wrapped branch):
++	 *   ext+0x00 = key[0x00..0x04] (0x0001b061 header word)
++	 *   ext+0x10 = key[0x10..0x40] (32B body + 16B tag)
++	 * Only touched when a crypto key is attached, so normal I/O SQEs are
++	 * left byte-for-byte unchanged.
++	 */
++	if (nvmeq->sqes > NVME_NVM_IOSQES) {
++		struct nvme_iod *iod = container_of(cmd, struct nvme_iod, cmd);
++
++		if (iod->req.crypto_klen == 64) {
++			u8 *ext = slot + sizeof(*cmd);
++
++			memset(ext, 0, (1u << nvmeq->sqes) - sizeof(*cmd));
++			memcpy(ext + 0x00, iod->req.crypto_key + 0x00, 4);
++			memcpy(ext + 0x10, iod->req.crypto_key + 0x10, 48);
++		}
++	}
+ 	if (++nvmeq->sq_tail == nvmeq->q_depth)
+ 		nvmeq->sq_tail = 0;
+ }

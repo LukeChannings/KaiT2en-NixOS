@@ -71,6 +71,18 @@
   # in ../modules/kait2en-kernel for the rest of the APFS story.
   environment.systemPackages = [ pkgs.apfsprogs ];
 
+  # T2 ANS2 inline-AES crypto read (touch-id-re Plan 39, M4): teaches nvme a
+  # read-only ioctl (NVME_IOCTL_CRYPTO_IO) that attaches a 64-byte wrapped key
+  # to a standard NVMe READ so the ANS2 controller unwraps + AES-XTS-decrypts
+  # inline -- the hardware path macOS/apfs.efi use for APFS here. Delivered as
+  # the out-of-tree `t2-nvme` module (modules/t2-nvme), NOT boot.kernelPatches:
+  # it rebuilds only the two nvme .ko (fast) instead of the whole kernel, and
+  # installs them into lib/modules/<ver>/updates so they override the in-tree
+  # nvme / nvme-core in both modprobe and the initrd. It is part of the default
+  # hardware.kait2en module set, so nothing extra is needed here. If a build or
+  # boot regresses, roll back to the previous generation. To disable, drop
+  # t2-nvme from hardware.kait2en.modulePackages. See modules/t2-nvme/README.md.
+
   # linux-firmware blobs: amdgpu (Navi) on the dGPU models, plus assorted
   # platform firmware. hardware.kait2en.firmware only covers Wi-Fi/Bluetooth.
   hardware.enableRedistributableFirmware = lib.mkDefault true;

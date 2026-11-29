@@ -154,6 +154,17 @@ in
     meta.description = "Apple T2 SEP mailbox transport (AppleKeyStore/Credential Manager over BAR4 + OOL DMA)";
   };
 
+  # Patched nvme (PCI) + nvme-core for the Apple T2 ANS2 inline-AES crypto read
+  # (touch-id-re Plan 39). Unlike the mkSimple modules this does not vendor its
+  # source: package.nix stages drivers/nvme/host/* from the booted kernel's
+  # kernel.src, applies the patch, and installs the two .ko into updates/ so
+  # they OVERRIDE the in-tree nvme / nvme-core (depmod ranks updates/ above
+  # kernel/). Read-only (adds NVME_IOCTL_CRYPTO_IO; rejects non-READ opcodes;
+  # normal I/O unchanged). Experimental; included in the default module set so
+  # `t2-apfs-decrypt` works -- drop it from hardware.kait2en.modulePackages to
+  # fall back to the stock nvme.
+  t2-nvme = callPackage ./t2-nvme/package.nix { inherit kernel buildKernelModule; };
+
   # NOTE: `t2thunderbolt` was retired upstream: the patched in-tree
   # thunderbolt driver (patches/runtime/thunderbolt, scripts/fedora/
   # install-thunderbolt.sh) replaces it -- see nix/pkgs/thunderbolt and
