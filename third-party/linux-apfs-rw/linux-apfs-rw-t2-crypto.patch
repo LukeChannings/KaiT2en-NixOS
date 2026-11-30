@@ -1,0 +1,549 @@
+diff -ruN /tmp/apfs-pristine/apfs.h /tmp/apfs-work/apfs.h
+--- a/apfs.h	2026-11-29 18:16:51.750301605 +0000
++++ b/apfs.h	2026-11-29 19:56:15.631335949 +0000
+@@ -410,6 +410,15 @@
+ 	struct inode *s_private_dir;	/* Inode for the private directory */
+ 	struct work_struct s_orphan_cleanup_work;
+ 	atomic_t s_orphan_cleanup_err;	/* Error from last orphan cleanup */
++
++	/*
++	 * Apple T2 inline-AES read support (KaiT2en). Opt-in via the
++	 * t2vek=/t2base= mount options; inert (and apfs behaves as upstream) when
++	 * s_t2_crypto is false. See t2crypto.c.
++	 */
++	bool s_t2_crypto;		/* t2vek= supplied: route encrypted reads to HW */
++	u64 s_t2_part_base;		/* partition's first namespace LBA (t2base=) */
++	u8 s_t2_vek[64];		/* 64-byte SEP-wrapped volume key (op 0x41) */
+ };
+ 
+ static inline struct apfs_sb_info *APFS_SB(struct super_block *sb)
+@@ -1145,6 +1154,22 @@
+ extern int apfs_obj_verify_csum(struct super_block *sb, struct buffer_head *bh);
+ extern void apfs_obj_set_csum(struct super_block *sb, struct apfs_obj_phys *obj);
+ extern int apfs_multiblock_verify_csum(char *object, u32 size);
++
++/* t2crypto.c - Apple T2 inline-AES read support (KaiT2en) */
++extern int apfs_extent_read(struct apfs_dstream_info *dstream, sector_t dsblock,
++			   struct apfs_file_extent *ext);
++static inline bool apfs_ext_is_hole(struct apfs_file_extent *extent)
++{
++	return extent->phys_block_num == 0;
++}
++extern bool apfs_t2_crypto_enabled(struct super_block *sb);
++extern int apfs_t2_parse_vek(struct apfs_sb_info *sbi, const char *str);
++extern int apfs_t2_read_vek_file(struct apfs_sb_info *sbi, const char *path);
++extern int apfs_t2_crypto_read_block(struct super_block *sb, u64 bno, u32 tweak,
++				    void *buf);
++extern void apfs_t2_decrypt_object(struct super_block *sb, u64 bno,
++				   struct buffer_head *bh);
++extern int apfs_t2_read_folio(struct folio *folio);
+ extern void apfs_multiblock_set_csum(char *object, u32 size);
+ extern int apfs_create_cpm_block(struct super_block *sb, u64 bno, struct buffer_head **bh_p);
+ extern int apfs_create_cpoint_map(struct super_block *sb, struct apfs_checkpoint_map_phys *cpm, struct apfs_obj_phys *obj, u64 bno, u32 size);
+diff -ruN /tmp/apfs-pristine/extents.c /tmp/apfs-work/extents.c
+--- a/extents.c	2026-11-29 18:16:51.751301621 +0000
++++ b/extents.c	2026-11-29 19:03:44.534751879 +0000
+@@ -9,15 +9,6 @@
+ #include "apfs.h"
+ 
+ /**
+- * apfs_ext_is_hole - Does this extent represent a hole in a sparse file?
+- * @extent: the extent to check
+- */
+-static inline bool apfs_ext_is_hole(struct apfs_file_extent *extent)
+-{
+-	return extent->phys_block_num == 0;
+-}
+-
+-/**
+  * apfs_size_to_blocks - Return the block count for a given size, rounded up
+  * @sb:		filesystem superblock
+  * @size:	size in bytes
+@@ -97,7 +88,7 @@
+  * Finds and caches the extent record.  On success, returns a pointer to the
+  * cache record; on failure, returns an error code.
+  */
+-static int apfs_extent_read(struct apfs_dstream_info *dstream, sector_t dsblock,
++int apfs_extent_read(struct apfs_dstream_info *dstream, sector_t dsblock,
+ 			    struct apfs_file_extent *extent)
+ {
+ 	struct super_block *sb = dstream->ds_sb;
+@@ -2313,6 +2304,32 @@
+ 			goto out;
+ 		}
+ 
++		/*
++		 * Apple T2 (KaiT2en): this dstream (e.g. a decmpfs resource
++		 * fork) is VEK-encrypted; the raw read above returned ciphertext.
++		 * Decrypt the block in place through the hardware, tweak = the
++		 * extent's crypto_id + block offset (nx_big_sem is held here, so
++		 * apfs_extent_read is safe).
++		 */
++		if (apfs_t2_crypto_enabled(sb)) {
++			struct apfs_file_extent ext;
++
++			ret = apfs_extent_read(dstream, log_bno, &ext);
++			if (ret)
++				goto out;
++			if (!apfs_ext_is_hole(&ext)) {
++				u64 blk_off = log_bno -
++					(ext.logical_addr >> sb->s_blocksize_bits);
++
++				ret = apfs_t2_crypto_read_block(sb,
++						ext.phys_block_num + blk_off,
++						(u32)(ext.crypto_id + blk_off),
++						bhs[idx]->b_data);
++				if (ret)
++					goto out;
++			}
++		}
++
+ 		if (log_bno == logical_start_block)
+ 			off_in_block = offset & (sb->s_blocksize - 1);
+ 		else
+diff -ruN /tmp/apfs-pristine/inode.c /tmp/apfs-work/inode.c
+--- a/inode.c	2026-11-29 18:16:51.751301621 +0000
++++ b/inode.c	2026-11-29 18:16:20.726789355 +0000
+@@ -31,6 +31,11 @@
+ 
+ static int apfs_read_folio(struct file *file, struct folio *folio)
+ {
++	struct inode *inode = folio->mapping->host;
++
++	/* Apple T2 (KaiT2en): decrypt file data through the ANS2 hardware. */
++	if (apfs_t2_crypto_enabled(inode->i_sb))
++		return apfs_t2_read_folio(folio);
+ 	return mpage_read_folio(folio, apfs_get_block);
+ }
+ 
+@@ -47,6 +52,18 @@
+ 
+ static void apfs_readahead(struct readahead_control *rac)
+ {
++	struct inode *inode = rac->mapping->host;
++	struct folio *folio;
++
++	/*
++	 * Apple T2 (KaiT2en): mpage readahead would cache ciphertext, so
++	 * decrypt each folio synchronously through the hardware instead.
++	 */
++	if (apfs_t2_crypto_enabled(inode->i_sb)) {
++		while ((folio = readahead_folio(rac)) != NULL)
++			apfs_t2_read_folio(folio);
++		return;
++	}
+ 	mpage_readahead(rac, apfs_get_block);
+ }
+ 
+diff -ruN /tmp/apfs-pristine/Makefile /tmp/apfs-work/Makefile
+--- a/Makefile	2026-11-29 18:16:51.750301605 +0000
++++ b/Makefile	2026-11-29 18:16:20.726789355 +0000
+@@ -11,7 +11,7 @@
+ apfs-y := btree.o compress.o dir.o extents.o file.o inode.o key.o libzbitmap.o \
+ 	  lzfse/lzfse_decode.o lzfse/lzfse_decode_base.o lzfse/lzfse_fse.o \
+ 	  lzfse/lzvn_decode_base.o message.o namei.o node.o object.o snapshot.o \
+-	  spaceman.o super.o symlink.o transaction.o unicode.o xattr.o xfield.o
++	  spaceman.o super.o symlink.o t2crypto.o transaction.o unicode.o xattr.o xfield.o
+ 
+ # If you want mounts to be writable by default, run the build as:
+ #   make APFS_CONFIG=-DCONFIG_APFS_RW_ALWAYS
+diff -ruN /tmp/apfs-pristine/object.c /tmp/apfs-work/object.c
+--- a/object.c	2026-11-29 18:16:51.751301621 +0000
++++ b/object.c	2026-11-29 18:16:20.727789372 +0000
+@@ -246,6 +246,14 @@
+ 		return ERR_PTR(-EIO);
+ 	}
+ 
++	/*
++	 * Apple T2 (KaiT2en): VEK-encrypted volume objects (fs-tree nodes)
++	 * come back as ciphertext from a plain read. Self-validating: a plaintext
++	 * block passes its checksum, so apfs_t2_decrypt_object() only crypto-reads
++	 * (tweak = bno) blocks whose checksum fails. No-op unless t2vek= is set.
++	 */
++	apfs_t2_decrypt_object(sb, bno, bh);
++
+ 	obj = (struct apfs_obj_phys *)bh->b_data;
+ 	type = le32_to_cpu(obj->o_type);
+ 	ASSERT(!(type & APFS_OBJ_EPHEMERAL));
+diff -ruN /tmp/apfs-pristine/super.c /tmp/apfs-work/super.c
+--- a/super.c	2026-11-29 18:16:51.752301637 +0000
++++ b/super.c	2026-11-29 19:56:26.824460211 +0000
+@@ -1207,7 +1207,8 @@
+ };
+ 
+ enum {
+-	Opt_readwrite, Opt_cknodes, Opt_uid, Opt_gid, Opt_vol, Opt_snap, Opt_tier2, Opt_err,
++	Opt_readwrite, Opt_cknodes, Opt_uid, Opt_gid, Opt_vol, Opt_snap, Opt_tier2,
++	Opt_t2vek, Opt_t2base, Opt_t2vekfile, Opt_err,
+ };
+ 
+ #if LINUX_VERSION_CODE < KERNEL_VERSION(7, 0, 0)
+@@ -1219,6 +1220,9 @@
+ 	{Opt_vol, "vol=%u"},
+ 	{Opt_snap, "snap=%s"},
+ 	{Opt_tier2, "tier2=%s"},
++	{Opt_t2vek, "t2vek=%s"},
++	{Opt_t2base, "t2base=%s"},
++	{Opt_t2vekfile, "t2vekfile=%s"},
+ 	{Opt_err, NULL}
+ };
+ #else
+@@ -1230,6 +1234,9 @@
+ 	fsparam_u32	("vol",		Opt_vol),
+ 	fsparam_string	("snap",	Opt_snap),
+ 	fsparam_string	("tier2",	Opt_tier2),
++	fsparam_string	("t2vek",	Opt_t2vek),
++	fsparam_string	("t2base",	Opt_t2base),
++	fsparam_string	("t2vekfile",	Opt_t2vekfile),
+ 	{}
+ };
+ #endif
+@@ -1284,6 +1291,8 @@
+ 	sbi->s_snap_name = NULL;
+ 	sbi->s_tier2_path = NULL;
+ 	sbi->s_mount_opt = 0;
++	sbi->s_t2_crypto = false;
++	sbi->s_t2_part_base = 0;
+ #ifdef CONFIG_APFS_RW_ALWAYS
+ 	/* Still risky, but some packagers want writable mounts by default */
+ 	sbi->s_mount_opt |= APFS_READWRITE;
+@@ -1371,6 +1380,39 @@
+ 			if (!sbi->s_tier2_path)
+ 				return -ENOMEM;
+ 			break;
++		case Opt_t2vek: {
++			char *s = match_strdup(&args[0]);
++			int r;
++			if (!s)
++				return -ENOMEM;
++			r = apfs_t2_parse_vek(sbi, s);
++			kfree(s);
++			if (r)
++				return r;
++			break;
++		}
++		case Opt_t2base: {
++			char *s = match_strdup(&args[0]);
++			int r;
++			if (!s)
++				return -ENOMEM;
++			r = kstrtou64(s, 0, &sbi->s_t2_part_base);
++			kfree(s);
++			if (r)
++				return r;
++			break;
++		}
++		case Opt_t2vekfile: {
++			char *s = match_strdup(&args[0]);
++			int r;
++			if (!s)
++				return -ENOMEM;
++			r = apfs_t2_read_vek_file(sbi, s);
++			kfree(s);
++			if (r)
++				return r;
++			break;
++		}
+ 		default:
+ 			apfs_warn(NULL, "invalid mount option %s", p);
+ 			return -EINVAL;
+@@ -1427,6 +1469,22 @@
+ 		if (!sbi->s_tier2_path)
+ 			return -ENOMEM;
+ 		break;
++	case Opt_t2vek: {
++		int r = apfs_t2_parse_vek(sbi, param->string);
++		if (r)
++			return r;
++		break;
++	}
++	case Opt_t2base:
++		if (kstrtou64(param->string, 0, &sbi->s_t2_part_base))
++			return -EINVAL;
++		break;
++	case Opt_t2vekfile: {
++		int r = apfs_t2_read_vek_file(sbi, param->string);
++		if (r)
++			return r;
++		break;
++	}
+ 	default:
+ 		return -EINVAL;
+ 	}
+diff -ruN /tmp/apfs-pristine/t2crypto.c /tmp/apfs-work/t2crypto.c
+--- a/t2crypto.c	1970-01-01 01:00:00.000000000 +0100
++++ b/t2crypto.c	2026-11-29 19:56:12.436300299 +0000
+@@ -0,0 +1,273 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Apple T2 inline-AES read support for linux-apfs-rw (KaiT2en).
++ *
++ * On an Intel-T2 Mac the internal SSD's APFS data volume is encrypted by the
++ * T2's ANS2 NVMe controller (hardware AES-XTS), and the volume VEK is never
++ * released to the host in plaintext -- it only exists as a 64-byte SEP-wrapped
++ * blob (bridgeOS op 0x41). So software FileVault
++ * decryption is impossible. Instead we drive the same hardware path macOS uses:
++ * the patched in-tree `nvme` driver exposes an inline-crypto READ that takes
++ * the *wrapped* key + an AES-XTS tweak per command (t2nvme_crypto_read_kern,
++ * exported by nvme.ko). This file routes APFS's encrypted reads through it.
++ *
++ * Key-routing model (empirical):
++ *   - container metadata (nxsb, omaps, checkpoint, APSB, spaceman): PLAINTEXT
++ *     on disk -> read normally, no crypto.
++ *   - volume catalog (fs-tree) metadata objects: VEK-encrypted, AES-XTS tweak
++ *     = the object's block number (bno). Detected self-validating: a plaintext
++ *     block passes its Fletcher64 checksum, an encrypted one does not, so we
++ *     only crypto-read blocks whose checksum fails (apfs_t2_decrypt_object).
++ *   - file data extents: VEK-encrypted, AES-XTS tweak = extent crypto_id +
++ *     block offset within the extent (apfs_t2_read_folio).
++ *
++ * Everything here is gated on the opt-in mount options t2vek=/t2base= (parsed
++ * in super.c); with them unset this file is inert and apfs behaves exactly as
++ * upstream.  Read path only.
++ */
++
++#include <linux/buffer_head.h>
++#include <linux/blkdev.h>
++#include <linux/highmem.h>
++#include <linux/slab.h>
++#include <linux/fs.h>
++#include "apfs.h"
++
++/*
++ * Exported by the KaiT2en-patched nvme.ko. Declared weak so apfs.ko builds and
++ * loads even when nvme is unpatched/absent; at runtime the module loader binds
++ * it to nvme's EXPORT_SYMBOL_GPL if available, else leaves it NULL and we fail
++ * the crypto read gracefully.
++ *
++ *   @bdev : any block_device on the target namespace (partition is fine; the
++ *           namespace is taken from bdev->bd_disk->private_data).
++ *   @slba : ABSOLUTE namespace LBA (4KiB) = partition base + apfs block number.
++ *   @nlb  : 0-based block count (0 = one block).
++ *   @cdw13: crypto selector (0x1300 = securityMode3 | wrapped).
++ *   @cdw14: AES-XTS block tweak.
++ *   @key64: 64-byte wrapped key (op-0x41 VEK form).
++ *   @buf  : kernel buffer (kmalloc'd / page-backed, DMA-able), @len bytes.
++ */
++extern int __attribute__((weak))
++t2nvme_crypto_read_kern(struct block_device *bdev, u64 slba, u32 nlb,
++			u32 cdw13, u32 cdw14, const u8 *key64,
++			void *buf, u32 len);
++
++/* CDW13 for a 64-byte wrapped key: securityMode 3 (<<8) | wrapped (<<12). */
++#define APFS_T2_CDW13	0x1300u
++
++bool apfs_t2_crypto_enabled(struct super_block *sb)
++{
++	return APFS_SB(sb)->s_t2_crypto;
++}
++
++/*
++ * Parse a 128-hex-char VEK string into sbi->s_t2_vek[64]. Dashes/whitespace are
++ * ignored. Returns 0 on success.
++ */
++int apfs_t2_parse_vek(struct apfs_sb_info *sbi, const char *str)
++{
++	size_t n = 0;
++	int hi = -1;
++
++	while (*str && n < 64) {
++		int v;
++		char c = *str++;
++
++		if (c == '-' || c == ' ' || c == '\t' || c == '\n' || c == '\r')
++			continue;
++		if (c >= '0' && c <= '9')
++			v = c - '0';
++		else if (c >= 'a' && c <= 'f')
++			v = c - 'a' + 10;
++		else if (c >= 'A' && c <= 'F')
++			v = c - 'A' + 10;
++		else
++			return -EINVAL;
++		if (hi < 0) {
++			hi = v;
++		} else {
++			sbi->s_t2_vek[n++] = (hi << 4) | v;
++			hi = -1;
++		}
++	}
++	if (n != 64 || hi >= 0)
++		return -EINVAL;
++	sbi->s_t2_crypto = true;
++	return 0;
++}
++
++/*
++ * Read the 64-byte SEP-wrapped VEK from a file (the t2vekfile= mount option),
++ * so the secret stays out of the world-readable nix store / fstab and can be
++ * provisioned by sops/agenix as a root-only file. Accepts either 64 raw bytes
++ * (the op-0x41 wrapped form, magic 61 b0 01 00) or 128 hex chars. Returns 0 on
++ * success.
++ */
++int apfs_t2_read_vek_file(struct apfs_sb_info *sbi, const char *path)
++{
++	struct file *filp;
++	char tmp[160];
++	loff_t pos = 0;
++	ssize_t n;
++
++	filp = filp_open(path, O_RDONLY, 0);
++	if (IS_ERR(filp))
++		return PTR_ERR(filp);
++	n = kernel_read(filp, tmp, sizeof(tmp) - 1, &pos);
++	filp_close(filp, NULL);
++	if (n < 0)
++		return n;
++
++	/* Binary 64-byte wrapped VEK (starts with the 0x0001b061 header). */
++	if (n >= 64 && tmp[0] == (char)0x61 && tmp[1] == (char)0xb0 &&
++	    tmp[2] == (char)0x01 && tmp[3] == (char)0x00) {
++		memcpy(sbi->s_t2_vek, tmp, 64);
++		sbi->s_t2_crypto = true;
++		return 0;
++	}
++	/* Otherwise treat it as a hex string (trailing newline/space ignored). */
++	tmp[n] = '\0';
++	return apfs_t2_parse_vek(sbi, tmp);
++}
++
++/*
++ * Hardware crypto-read one APFS block (@bno, container/partition-relative) with
++ * AES-XTS tweak @tweak into @buf (sb->s_blocksize bytes). @buf must be a
++ * DMA-able kernel buffer (page-backed or kmalloc'd).
++ */
++int apfs_t2_crypto_read_block(struct super_block *sb, u64 bno, u32 tweak,
++			      void *buf)
++{
++	struct apfs_sb_info *sbi = APFS_SB(sb);
++	struct apfs_nxsb_info *nxi = APFS_NXI(sb);
++	struct block_device *bdev;
++
++	if (!t2nvme_crypto_read_kern) {
++		apfs_err(sb, "t2: nvme.ko lacks t2nvme_crypto_read_kern (unpatched?)");
++		return -ENODEV;
++	}
++	/*
++	 * apfs opens the device itself; sb->s_bdev is NULL. Use the namespace
++	 * block_device apfs reads through (nx_blkdev_info->blki_bdev) so the
++	 * nvme export can resolve the nvme_ns from it.
++	 */
++	bdev = nxi->nx_blkdev_info ? nxi->nx_blkdev_info->blki_bdev : NULL;
++	if (!bdev) {
++		apfs_err(sb, "t2: no block device for crypto read");
++		return -ENODEV;
++	}
++	return t2nvme_crypto_read_kern(bdev, sbi->s_t2_part_base + bno,
++				       0 /* nlb: one block */, APFS_T2_CDW13,
++				       tweak, sbi->s_t2_vek, buf, sb->s_blocksize);
++}
++
++/*
++ * Metadata: if a just-read object block fails its Fletcher64 checksum and T2
++ * crypto is enabled, it is a VEK-encrypted volume object -- re-read it through
++ * the hardware with tweak = bno, overwriting the ciphertext in @bh with
++ * plaintext. The caller re-verifies the checksum. No-op for plaintext container
++ * blocks (they pass the checksum, so are never touched).
++ */
++void apfs_t2_decrypt_object(struct super_block *sb, u64 bno,
++			    struct buffer_head *bh)
++{
++	if (!apfs_t2_crypto_enabled(sb))
++		return;
++	if (apfs_multiblock_verify_csum(bh->b_data, sb->s_blocksize))
++		return; /* already plaintext */
++	{
++		void *bounce = kmalloc(sb->s_blocksize, GFP_KERNEL);
++		int rc;
++
++		if (!bounce)
++			return;
++		rc = apfs_t2_crypto_read_block(sb, bno, (u32)bno, bounce);
++		if (rc)
++			apfs_warn(sb, "t2: crypto read failed for object 0x%llx rc=%d",
++				  (unsigned long long)bno, rc);
++		else
++			memcpy(bh->b_data, bounce, sb->s_blocksize);
++		kfree(bounce);
++	}
++}
++
++/*
++ * File data: decrypt one folio of a regular file on a T2-encrypted volume.
++ * Each block is crypto-read with tweak = extent crypto_id + block offset. Holes
++ * and bytes past EOF are zero-filled. A bounce buffer keeps the blocking NVMe
++ * I/O out of any atomic kmap section.
++ */
++int apfs_t2_read_folio(struct folio *folio)
++{
++	struct inode *inode = folio->mapping->host;
++	struct super_block *sb = inode->i_sb;
++	struct apfs_nxsb_info *nxi = APFS_NXI(sb);
++	struct apfs_dstream_info *ds = &APFS_I(inode)->i_dstream;
++	unsigned int bs = sb->s_blocksize;
++	unsigned int bbits = sb->s_blocksize_bits;
++	size_t fsize = folio_size(folio);
++	loff_t fpos = folio_pos(folio);
++	loff_t isize = i_size_read(inode);
++	void *bounce;
++	size_t off;
++	int err = 0;
++
++	bounce = kmalloc(bs, GFP_KERNEL);
++	if (!bounce) {
++		folio_unlock(folio);
++		return -ENOMEM;
++	}
++
++	for (off = 0; off < fsize; off += bs) {
++		loff_t pos = fpos + off;
++		sector_t dsblock = pos >> bbits;
++		struct apfs_file_extent ext;
++		u64 blk_off, bno, tweak;
++		void *kaddr;
++
++		if (pos >= isize) {		/* past EOF */
++			kaddr = kmap_local_folio(folio, off);
++			memset(kaddr, 0, bs);
++			kunmap_local(kaddr);
++			continue;
++		}
++
++		down_read(&nxi->nx_big_sem);
++		err = apfs_extent_read(ds, dsblock, &ext);
++		up_read(&nxi->nx_big_sem);
++		if (err) {
++			apfs_err(sb, "t2: extent read failed (ino 0x%llx blk 0x%llx)",
++				 (unsigned long long)apfs_ino(inode),
++				 (unsigned long long)dsblock);
++			break;
++		}
++
++		if (apfs_ext_is_hole(&ext)) {
++			kaddr = kmap_local_folio(folio, off);
++			memset(kaddr, 0, bs);
++			kunmap_local(kaddr);
++			continue;
++		}
++
++		blk_off = dsblock - (ext.logical_addr >> bbits);
++		bno = ext.phys_block_num + blk_off;
++		tweak = ext.crypto_id + blk_off;
++
++		err = apfs_t2_crypto_read_block(sb, bno, (u32)tweak, bounce);
++		if (err) {
++			apfs_err(sb, "t2: file crypto read failed (bno 0x%llx)",
++				 (unsigned long long)bno);
++			break;
++		}
++		kaddr = kmap_local_folio(folio, off);
++		memcpy(kaddr, bounce, bs);
++		kunmap_local(kaddr);
++	}
++
++	kfree(bounce);
++	if (!err)
++		folio_mark_uptodate(folio);
++	folio_unlock(folio);
++	return err;
++}

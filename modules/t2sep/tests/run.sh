@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Host unit test for the t2sep AKS ep7 wire format (Plan 34).
+# SPDX-License-Identifier: GPL-2.0-only
+# Copyright (C) 2026 Luke Channings <luke@channings.me>
+#
+# Host unit test for the t2sep AKS ep7 wire format.
 # Compiles the real driver builder (../t2sep_aks.h) and checks the golden frame.
 set -euo pipefail
 cd "$(dirname "$0")"

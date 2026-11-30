@@ -165,7 +165,7 @@ MODULE_PARM_DESC(early_busmaster_msi,
 	"Before observing, fully enable the SEP PCIe function like macOS does: set Bus-Master "
 	"and program the function MSI capability (pci_set_master + pci_alloc_irq_vectors). This "
 	"supplies the host-side function-enable (Bus-Master for upstream MemWr, MSI for the "
-	"advertisement doorbell) that every prior cold Linux test omitted (plan 15.6b). No IRQ "
+	"advertisement doorbell) that every prior cold Linux test omitted. No IRQ "
 	"handler is attached and no DMA buffers are registered; intended with discovery_window_ms "
 	"for the passive advertise-trigger probe (default: false)");
 
@@ -475,16 +475,16 @@ static void t2sep_free_ool(struct t2sep_device *sep)
  * we register must (a) stay out of the page allocator for good -- otherwise a
  * late/stale SEP write lands in whatever reuses them -- and (b) sit at an
  * address the SEP can actually reach: its MDMA only carries a low host address
- * and faults ("SEP Panic: :SEPD/MDMA:") on anything above its reach (plan 34.E;
- * decompiled/sepdump03_SEPD l.8098-8114), so the region must be below
- * T2SEP_DMA_BITS (macOS registers low IOSlaveMemory for the same reason).
+ * and faults ("SEP Panic: :SEPD/MDMA:") on anything above its reach
+ * (macOS registers low IOSlaveMemory for the same reason), so it must be below
+ * T2SEP_DMA_BITS.
  *
  * The operator reserves such a region out of RAM at a fixed low address with
  * `memmap=<size>$<addr>` and passes it as `ool_phys=<addr>`; we memremap() it
  * here under an identity IOMMU domain (iommu=pt: the SEP is handed the raw
- * physical address as its device address, plan 22.C). reserve_mem= is
+ * physical address as its device address). reserve_mem= is
  * deliberately NOT used -- it cannot pin the address, and its top-down placement
- * lands above the SEP's reach on >16 GiB machines and panics the SEP (plan 34).
+ * lands above the SEP's reach on >16 GiB machines and panics the SEP.
  * When ool_phys= is unset we fall back to a pinned low dma_alloc_coherent()
  * buffer. x86 is DMA-coherent, so the write-back mapping needs no sync beyond
  * the dma_wmb()/dma_rmb() fences around each exchange.

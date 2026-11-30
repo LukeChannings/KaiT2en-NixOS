@@ -1,7 +1,10 @@
-//! Read-only SEP/matcher state probe (hypothesis 09.11a).
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Luke Channings <luke@channings.me>
+
+//! Read-only SEP/matcher state probe.
 //!
 //! Opens ONE BridgeXPC BiometricKit session and reads the lock/catacomb state
-//! the *matcher's own domain* sees, after a host-mailbox `tools/unlock`. Every
+//! the *matcher's own domain* sees, after a host-mailbox unlock. Every
 //! command here is a read (GetSKSLockState / GetCatacombState / GetEnabledForUnlock
 //! / GetCatacombGroupState / UserIdentities) — the same safety class as the
 //! daemon's normal traffic, no host-mailbox SEP write, no password. Stop the

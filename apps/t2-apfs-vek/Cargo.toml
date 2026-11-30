@@ -1,0 +1,15 @@
+[package]
+name = "t2-apfs-vek"
+version = "0.1.0"
+authors = ["Luke Channings <luke@channings.me>"]
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Per-boot warm-gated SEP-wrapped APFS VEK refresh for the T2 inline-AES mount"
+
+[[bin]]
+name = "t2-apfs-vek"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0"
+libc = "0.2"

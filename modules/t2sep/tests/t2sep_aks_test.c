@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-only
+// Copyright (C) 2026 Luke Channings <luke@channings.me>
 /*
- * Host unit test for the t2sep AKS ep7 request wire format (Plan 34).
+ * Host unit test for the t2sep AKS ep7 request wire format.
  *
  * This compiles the REAL driver builder from ../t2sep_aks.h on the host (with a
  * tiny kernel-type shim) and checks it emits the exact v2 GET_CAPABILITIES
  * frame the SEP accepts -- byte-identical to the proven userspace golden shared
- * with t2-sep-mint.py (test_get_capabilities_frame_golden) and sepctl
- * mailbox.rs (get_capabilities_frame_golden). A regression to the old v1
+ * with t2-apfs-vek mailbox.rs (get_capabilities_frame_golden). A regression to the old v1
  * 0x48/version-1 header (which panics the SEP's MDMA DMA engine on a warm ep7)
  * fails either this test or the compile-time static_asserts in t2sep_aks.h.
  *
@@ -127,7 +127,7 @@ static void to_hex(const u8 *b, size_t n, char *out)
 
 int main(void)
 {
-	/* Pinned clock shared with the mint/sepctl golden tests. */
+	/* Pinned clock shared with the userspace golden tests. */
 	const u64 now_ns = 1700000000123456789ULL;
 	/* The exact 0x64-byte GET_CAPABILITIES frame all three implementations
 	 * must produce (header + result/selector/empty-blob body). */
@@ -146,7 +146,7 @@ int main(void)
 	u8 zero16[16] = { 0 };
 	check(memcmp(frame + 4, zero16, 16) == 0, "builder leaves digest zero");
 
-	/* layout the SEP's AKS framing keys on (Plan 34.C) */
+	/* layout the SEP's AKS framing keys on */
 	check(sizeof(frame) == 0x64, "frame size 0x64");
 	check(frame[0] == 0x50 && frame[1] == 0 && frame[2] == 0 && frame[3] == 0,
 	      "length prefix == 0x50");

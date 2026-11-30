@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Luke Channings <luke@channings.me>
+#
 # Kicks the T2 CDC-NCM link once after boot if it never gets a carrier.
 #
 # cdc_ncm only learns the link is up from bridgeOS's NETWORK_CONNECTION

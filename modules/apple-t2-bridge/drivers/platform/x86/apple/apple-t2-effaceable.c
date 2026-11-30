@@ -7,8 +7,7 @@
  * named message queues "OSXEffaceableMessageQueue" (host->T2) and
  * "gOSEffaceableMessageQueue" (T2->host); the on-NOR read command and the
  * locker format were reverse-engineered from the owner's own macOS
- * AppleEffaceableStorage / AppleEffaceableNOR (see the touch-id-re project,
- * HYPOTHESES 38.A/38.B, sep-re/plan38-*.md).
+ * AppleEffaceableStorage / AppleEffaceableNOR.
  *
  * This driver issues ONLY the effaceable READ command (opcode 3). It never
  * writes, erases or effaces a locker, and never talks to the SEP. It exposes
@@ -16,7 +15,7 @@
  * so a userspace tool can pull the owner's own wrapped APFS media key
  * ("MODKEY" locker) for an interoperable Linux APFS mount.
  *
- * Copyright (C) 2026 touch-id-re (interoperability RE, owner's own hardware)
+ * Copyright (C) 2026 Luke Channings <luke@channings.me>
  */
 
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
@@ -37,7 +36,7 @@
 #include <linux/uaccess.h>
 #include <linux/unaligned.h>
 
-/* effaceable unit + locker format (38.A: AppleEffaceableStorage) */
+/* effaceable unit + locker format (macOS AppleEffaceableStorage) */
 #define EFF_UNIT_SIZE	0x1000		/* getEffaceableStorageSize() */
 #define EFF_HDR_SIZE	0x40		/* header before the locker list */
 #define EFF_LK_MAGIC	0x4c6b		/* 'Lk' locker magic */
@@ -47,11 +46,11 @@
 /* BCE message-queue element counts + buffer sizes */
 #define EFF_QUEUE_COUNT	4
 #define EFF_CMD_SIZE	0x40		/* command message (fields up to 0x24) */
-#define EFF_REP_SIZE	0x4000		/* reply buffer; T2 gOS response is a fixed 0x3000 (38.D) */
+#define EFF_REP_SIZE	0x4000		/* reply buffer; T2 gOS response is a fixed 0x3000 */
 
 /*
- * READ command, as built by AppleBCENORFlashDevice::BuildCommandReadRegion
- * (38.A). Absolute field offsets within the command buffer:
+ * READ command, as built by AppleBCENORFlashDevice::BuildCommandReadRegion.
+ * Absolute field offsets within the command buffer:
  *   [0x00] u16  queue/channel id  (macOS: *(u16*)(dev+0xa0))
  *   [0x04] u32  class = 4
  *   [0x08] u16  opcode = 3 (READ)
@@ -74,7 +73,7 @@ MODULE_PARM_DESC(queue_id, "effaceable command channel id (cmd+0x00); default 0"
 
 static int eff_region;
 module_param_named(region, eff_region, int, 0444);
-MODULE_PARM_DESC(region, "NOR region holding the lockers. >=0 reads exactly that region. -1 = DISCOVER: handshake -> GetRegionCount -> read only the real regions 0..count-1 (38.J) -- this never touches a nonexistent region, so it does NOT wedge like the old blind 0..7 scan (38.F). 38.I showed the MODKEY is NOT in region 0, so use -1 (or a specific higher index) to find it.");
+MODULE_PARM_DESC(region, "NOR region holding the lockers. >=0 reads exactly that region. -1 = DISCOVER: handshake -> GetRegionCount -> read only the real regions 0..count-1 -- this never touches a nonexistent region, so it does NOT wedge like the old blind 0..7 scan. Live testing showed the MODKEY is NOT in region 0, so use -1 (or a specific higher index) to find it.");
 
 static uint eff_read_len = EFF_UNIT_SIZE;
 module_param_named(read_len, eff_read_len, uint, 0444);
@@ -82,7 +81,7 @@ MODULE_PARM_DESC(read_len, "bytes to read per region (default 0x1000)");
 
 static bool eff_handshake = true;
 module_param_named(handshake, eff_handshake, bool, 0444);
-MODULE_PARM_DESC(handshake, "issue ExchangeProtocolVersion before scanning (default Y; 38.I proved it SUCCEEDS with the 0x4000 buffer and is required macOS start setup -- it is the gate for region-count/size queries, not the empty-region-0 read)");
+MODULE_PARM_DESC(handshake, "issue ExchangeProtocolVersion before scanning (default Y; proven to SUCCEED with the 0x4000 buffer and is required macOS start setup -- it is the gate for region-count/size queries, not the empty-region-0 read)");
 
 static bool eff_flush_en = true;
 module_param_named(flush, eff_flush_en, bool, 0444);
@@ -156,11 +155,11 @@ static void eff_rep_completion(struct apple_bce_sq *sq)
  *
  * Why this exists: the effaceable endpoint does NOT raise a completion on the
  * host->T2 command queue (observed: one successful read, never a cmd
- * completion -- 38.E), so that slot stays reserved forever, and an unanswered
+ * completion), so that slot stays reserved forever, and an unanswered
  * (timed-out) read leaves the T2 mid-transaction. Worse, destroying the
  * queues on unload without first flushing leaves the T2 holding dangling
  * effaceable submissions, so the NEXT module load collides and every read
- * times out -- the cross-reload wedge seen in 38.E that a warm reset cleared.
+ * times out -- the cross-reload wedge that a warm reset cleared.
  * Flushing after every op and before teardown keeps both sides clean.
  */
 static void eff_flush(struct eff_dev *e, bool cmd, bool rep)
@@ -286,14 +285,14 @@ static void eff_exchange_proto(struct eff_dev *e)
 		 get_unaligned_le32(e->rep + 0xc));
 }
 
-/* ---- region discovery (faithful macOS start sequence, 38.H/38.J) -------- */
+/* ---- region discovery (faithful macOS start sequence) ------------------- */
 
 /*
  * GetRegionCount (AppleBCENORFlashDevice::BuildCommandGetRegionCount @0x1970c18):
  * command class 2, no payload. Reply envelope: numparams@+0x08 == 1,
  * count@+0x0c. macOS runs this (after ExchangeProtocolVersion) to learn how
  * many REAL regions exist, so reads never touch a nonexistent region -- which
- * is exactly what wedged the endpoint in 38.F. 38.I proved region 0 is empty,
+ * is exactly what wedged the endpoint before. Live testing proved region 0 is empty,
  * so the MODKEY lives in a higher real region; this tells us the safe range.
  */
 static int eff_get_region_count(struct eff_dev *e, u32 *count)
@@ -372,7 +371,7 @@ static const u8 *eff_find_unit(const u8 *buf, size_t len, size_t *unit_len)
 }
 
 /*
- * Is this locker's data the APFS media-key keybag? 38.A/36.F: the "APFS/
+ * Is this locker's data the APFS media-key keybag? The "APFS/
  * effaceable" keybag is ~0x400 bytes and its on-disk keybag version word is 2.
  * The keybag starts with a 0x20 obj_phys header, then kb_locker{ u16 version,
  * u16 nkeys, ... }, so version lives at offset 0x20.
@@ -407,11 +406,11 @@ static void eff_parse_lockers(struct eff_dev *e, const u8 *unit, size_t len)
 			 eff_is_media_keybag(data, llen) ? " [media keybag]" : "");
 
 		/*
-		 * The APFS media-key locker (38.A names it MODKEY). The 4-byte
+		 * The APFS media-key locker (macOS names it MODKEY). The 4-byte
 		 * tag can't hold the full name, so match a 'MODK' tag prefix OR,
 		 * more reliably, the keybag shape. Every locker is also logged
 		 * above and the full unit is dumped to debugfs, so the operator
-		 * can confirm/override against sepctl's Fletcher64 check.
+		 * can confirm/override with an offline Fletcher64 check.
 		 */
 		if (!e->modkey_len &&
 		    (!strncmp(t, "MODK", 4) || eff_is_media_keybag(data, llen))) {
@@ -432,8 +431,8 @@ static int eff_scan(struct eff_dev *e)
 	e->modkey_len = 0;
 
 	/*
-	 * Faithful macOS start sequence (38.H): ExchangeProtocolVersion BEFORE
-	 * any region query/read. 38.I proved the handshake succeeds (numparams 1,
+	 * Faithful macOS start sequence: ExchangeProtocolVersion BEFORE
+	 * any region query/read. The handshake is proven to succeed (numparams 1,
 	 * version 1) and is required setup, though region 0 is still empty.
 	 */
 	if (eff_handshake)
@@ -444,9 +443,9 @@ static int eff_scan(struct eff_dev *e)
 		rlo = rhi = e->cfg_region;
 	} else {
 		/*
-		 * Discovery: ask the T2 how many REAL regions exist (38.J), so we
+		 * Discovery: ask the T2 how many REAL regions exist, so we
 		 * read 0..count-1 and NEVER touch a nonexistent region -- which is
-		 * exactly what wedged the endpoint in 38.F. 38.I showed the MODKEY
+		 * exactly what wedged the endpoint before. Live testing showed the MODKEY
 		 * is not in region 0, so the count-bounded sweep finds it safely.
 		 */
 		u32 count = 0;
@@ -676,7 +675,7 @@ static void eff_remove(struct auxiliary_device *adev)
 	debugfs_remove_recursive(e->dbg);
 	/* abort any pending effaceable submission on the T2 BEFORE destroying
 	 * the queues, so the endpoint does not carry dangling work into the
-	 * next module load (the cross-reload wedge, 38.E). */
+	 * next module load (the cross-reload wedge). */
 	if (e->sq_cmd && e->sq_rep)
 		eff_flush(e, true, true);
 	eff_free_queues(e);

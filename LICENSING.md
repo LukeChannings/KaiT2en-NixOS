@@ -89,7 +89,10 @@ stated since 2026-09-11 that the code licenses do not grant the name or logo.
   `third-party/hex2hcd/`) keeps its upstream license.
 - `third-party/linux-apfs-rw/` is GPL-2.0-only. Its `lzfse/` files are
   BSD-3-Clause, copyright Apple Inc., and `libzbitmap.*` is
-  GPL-2.0-or-later OR MIT. The notices stay in the file headers.
+  GPL-2.0-or-later OR MIT. The notices stay in the file headers. The KAIT2EN
+  additions in that directory follow the code they extend:
+  `linux-apfs-rw-t2-crypto.patch` is GPL-2.0-only like the driver it patches;
+  `package.nix` is GPL-3.0-or-later like the rest of the Nix packaging.
 - `apps/t2-touchbar/src/display.rs` derives its low-level DRM setup from
   tiny-dfr. Its MIT notice is preserved in
   `apps/t2-touchbar/THIRD-PARTY-NOTICES.md`; the combined KAIT2EN program is
