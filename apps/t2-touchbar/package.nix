@@ -11,7 +11,14 @@
 #
 # FHS paths rewritten in postPatch: the renderer's Fedora font path for Adwaita
 # Sans → nixpkgs adwaita-fonts (the Inter/Cantarell fallbacks are left as-is;
-# the first one now always resolves).
+# the first one now always resolves), and since upstream 6b3199e the four
+# per-script fallback faces the renderer loads for track titles the main font
+# cannot draw (`FALLBACKS`: CJK, Armenian, Georgian, Ethiopic). Those are read
+# by absolute path at runtime, so on NixOS they must be store paths or the
+# titles silently fall back to the missing-glyph box. Each is the variable
+# (`wght`) face the renderer varies, as on Fedora: NotoSansCJK-VF is the same
+# OTC — face 0 is Japanese, which also covers Chinese and Korean — and the
+# three `[wght].ttf` files are nixpkgs' noto-fonts equivalents.
 {
   lib,
   rustPlatform,
@@ -19,6 +26,8 @@
   libinput,
   systemdLibs,
   adwaita-fonts,
+  noto-fonts,
+  noto-fonts-cjk-sans,
   coreutils,
 }:
 
@@ -40,7 +49,15 @@ rustPlatform.buildRustPackage {
   postPatch = ''
     substituteInPlace src/renderer.rs \
       --replace-fail '"/usr/share/fonts/adwaita-sans-fonts/AdwaitaSans-Regular.ttf"' \
-                     '"${adwaita-fonts}/share/fonts/Adwaita/AdwaitaSans-Regular.ttf"'
+                     '"${adwaita-fonts}/share/fonts/Adwaita/AdwaitaSans-Regular.ttf"' \
+      --replace-fail '"/usr/share/fonts/google-noto-sans-cjk-vf-fonts/NotoSansCJK-VF.ttc"' \
+                     '"${noto-fonts-cjk-sans}/share/fonts/opentype/noto-cjk/NotoSansCJK-VF.otf.ttc"' \
+      --replace-fail '"/usr/share/fonts/google-noto-vf/NotoSansArmenian[wght].ttf"' \
+                     '"${noto-fonts}/share/fonts/noto/NotoSansArmenian.ttf"' \
+      --replace-fail '"/usr/share/fonts/google-noto-vf/NotoSansGeorgian[wght].ttf"' \
+                     '"${noto-fonts}/share/fonts/noto/NotoSansGeorgian.ttf"' \
+      --replace-fail '"/usr/share/fonts/google-noto-vf/NotoSansEthiopic[wght].ttf"' \
+                     '"${noto-fonts}/share/fonts/noto/NotoSansEthiopic.ttf"'
   '';
 
   postInstall = ''
