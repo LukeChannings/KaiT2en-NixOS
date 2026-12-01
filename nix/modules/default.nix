@@ -9,7 +9,8 @@
 # `services.{t2-fan-control,t2-smc-control,t2-touchbar,t2-kbd-backlight,
 # t2bce-audio-dsp,kait2en-suspend,kait2en-rtc-sync,t2-services,t2-ave,
 # t2-touchid,t2-journal,t2-power-explorer,t2-power-tune,t2-zone-power,
-# t2-force-click,t2-debug,t2-drop,t2-airshare,t2-sidecar,t2-truetone}`
+# t2-force-click,t2-debug,t2-drop,t2-airshare,t2-sidecar,t2-truetone,
+# t2-power-indicator}`
 # options; each
 # leaves itself disabled until you set its `enable = true`. The exception is
 # `services.kait2en-utilities`, on by default under GNOME, which groups
@@ -42,6 +43,7 @@
     ./t2-kbd-backlight
     ./t2-debug
     ./t2-truetone
+    ./t2-power-indicator
     ./t2-sidecar
     ./t2-drop
     ./t2-airshare
