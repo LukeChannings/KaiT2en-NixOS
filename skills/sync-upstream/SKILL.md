@@ -395,7 +395,7 @@ enum + consider a new profile.
 
 | Upstream sources (incl. their `.service`/`.policy`/udev/helpers) | Ours |
 |---|---|
-| `apps/t2-touchbar` (`integration/{udev,systemd,polkit}`, `config/`, `install.sh`) | `package.nix` (`kait2en-touchbar`) + `nix/modules/t2-touchbar`. Since upstream b0acfa7 the panel is switched **per session**, not at boot: the user daemon requires `kait2en-touchbar-panel.service` (user), which starts/stops `kait2en-touchbar-session@$UID.service` (system, attach/detach, `PartOf=user@%i.service`) through the polkit rule `integration/polkit/50-kait2en-touchbar.rules` (shipped verbatim via `environment.etc`, so `security.polkit.enable`). Both user units carry `ConditionGroup=kait2en-touchbar` so GDM and non-members keep the firmware row. `kait2en-touchbar-attach.service` is now udev-only (upstream dropped its `[Install]`; install.sh *disables* it) and gated on a live session by `ExecCondition` |
+| `apps/t2-touchbar` (`integration/{udev,systemd,polkit}`, `config/`, `install.sh`) | `package.nix` (`kait2en-touchbar`) + `nix/modules/t2-touchbar`. The package rewrites every font path the renderer reads at runtime: Adwaita Sans, and since upstream 6b3199e the four `FALLBACKS` faces for track titles the main font cannot draw (CJK → `noto-fonts-cjk-sans`' `NotoSansCJK-VF.otf.ttc` face 0, Armenian/Georgian/Ethiopic → `noto-fonts`' variable `NotoSans*.ttf`). Upstream's `install.sh` `dnf install`s the matching Fedora font packages; here they are store paths in the binary, so a new fallback entry is a mandatory `--replace-fail`. Since upstream b0acfa7 the panel is switched **per session**, not at boot: the user daemon requires `kait2en-touchbar-panel.service` (user), which starts/stops `kait2en-touchbar-session@$UID.service` (system, attach/detach, `PartOf=user@%i.service`) through the polkit rule `integration/polkit/50-kait2en-touchbar.rules` (shipped verbatim via `environment.etc`, so `security.polkit.enable`). Both user units carry `ConditionGroup=kait2en-touchbar` so GDM and non-members keep the firmware row. `kait2en-touchbar-attach.service` is now udev-only (upstream dropped its `[Install]`; install.sh *disables* it) and gated on a live session by `ExecCondition` |
 | `apps/t2-fan-control` | `package.nix` + `nix/modules/t2-fan-control` + divergence patch (register) |
 | `apps/t2-smc-control` (`systemd/t2-smc-gaugingd.service`) | `package.nix` + `nix/modules/t2-smc-control` (gauging daemon; `StateDirectory`) |
 | `apps/t2-zone-power` (`systemd/t2-zonepowerd.service`) | `package.nix` + `nix/modules/t2-zone-power` |
@@ -408,6 +408,7 @@ enum + consider a new profile.
 | `apps/t2-airshare` (`systemd/{t2-airshare,t2-quickshare-hotspot}.service`, `dbus/`, `integration/`) | `package.nix` + `nix/modules/t2-airshare`, on in every profile. **Exception to native units:** the per-user `t2-airshare.service` ships as a file via `systemd.packages`, because the app's receive toggle runs `systemctl --user enable/disable` and needs its `[Install]`. The root hotspot unit is native (iw/ip/nmcli on PATH). `integration/migrate-t2-share.sh` not consumed. |
 | `apps/t2-sidecar` (`t2-sidecar{,-sunshine}.service`, `install.sh`) | `package.nix` + `nix/modules/t2-sidecar`, **opt-in** (GNOME-only; inert without the T2-encoder Sunshine fork, which `sunshine.package` supplies) |
 | `apps/t2-truetone` (`systemd/t2-truetone.service`, `udev/70-t2-truetone.rules`, `integration/gnome-shell`; `install-apps.sh` + `lib.sh` `has_ambient_light_sensor`) | `package.nix` + `nix/modules/t2-truetone`, on in every profile under GNOME (it stays stopped until a user starts it in the app). **Exception to native units**, like t2-airshare: the user unit ships as a file (`systemd.packages`) because the app runs `systemctl --user enable/disable --now`. Replaced `t2-services/t2-autobrightness` in the 2026-11-15 sync (`services.t2-autobrightness.*` are removed options); `install.sh`'s per-user migration is not consumed. |
+| `apps/t2-power-indicator` (`Makefile` `install`, `metadata.json`; enabled by `scripts/fedora/install-vornehm.sh`) | `package.nix` (`buildNpmPackage`: `tsc` + the Makefile's two-file layout into `share/gnome-shell/extensions/t2-power-indicator@kait2en`) + `nix/modules/t2-power-indicator`, **opt-in**. Added in the 2026-11-29 sync. It ships no unit, policy, udev rule or helper — it reads the `t2smc` hwmon `PSTR` channel straight from the Shell — so the module only installs it and seeds `org.gnome.shell enabled-extensions` through `extraGSettingsOverrides`, which is what `install-vornehm.sh` does with `gnome-extensions enable`. Opt-in because upstream ships it only behind the optional Vornehm prompt, which is not consumed. `npmDepsHash` must be refreshed (`prefetch-npm-deps apps/t2-power-indicator/package-lock.json`) whenever `package-lock.json` moves |
 | `apps/t2-kernel-builder` | **not ported** — Fedora COPR tooling; our kernel comes from nixpkgs |
 | `apps/kait2en-update` (+ `scripts/fedora/update-map`) | **not ported** — the Fedora installer's updater; on NixOS updating is a flake bump |
 | `assets/kait2en-app-logo{,-light}.png`, `assets/fonts` (`install-apps.sh` `install_app_assets`) | `nix/pkgs/kait2en-branding` (both wordmarks + JetBrains Mono → `fonts.packages`) + `nix/lib/kait2en-polkit.nix` `rewriteFhsPaths` (rewrites both wordmark paths) |
@@ -496,9 +497,13 @@ Dropped in the 2026-11-22 sync, both because upstream came round:
   package and all three toplevels that way (kernel 7.2.11). The 2026-11-15
   sync could not: nixpkgs removed 7.2 (EOL), so the 7.3.4 bump was
   mandatory and the kernel was built on the linux-builder. Modules no
-  check system enables (`t2-sidecar`, opt-in; `t2-truetone`, which the
+  check system enables (`t2-sidecar`, opt-in; `t2-power-indicator`, opt-in;
+  `t2-truetone`, which the
   profiles turn on only under GNOME; `gpuControl.hybridPreboot`) are
-  evaluated via `extendModules` on a check system.
+  evaluated via `extendModules` on a check system. No check system runs
+  GNOME, so `t2-power-indicator`'s gsettings override is proven by
+  realising `pkgs.gnome.nixos-gsettings-overrides` from such an extended
+  system — `glib-compile-schemas` is what rejects a malformed one.
 - **Hardware-only behaviour of the 2026-11-01 sync**: the unmanaged NCM link
   coming up from udev (t2remote/Touch ID/t2journal reach bridgeOS, and survive
   suspend), AWDL/AirDrop, Quick Share's Bluetooth→hotspot hand-off and Sidecar
@@ -517,6 +522,16 @@ Dropped in the 2026-11-22 sync, both because upstream came round:
   wireless series and t2-drop (the event enum shifted by one), the
   apple-t2-vhci root-hub wake on firmware port changes, and `pm_async=off`
   being back for everyone.
+- **Hardware-only behaviour of the 2026-11-29 sync**: the Touch Bar's new
+  per-script fallback faces (a CJK, Armenian, Georgian or Ethiopic track
+  title drawing as glyphs rather than missing-glyph boxes) can only be seen
+  on a T2 Mac — the gate proves only that the four store paths exist and that
+  face 0 of `NotoSansCJK-VF.otf.ttc` is the variable Japanese face the
+  renderer expects. So can `t2-power-indicator` actually finding the `t2smc`
+  `PSTR` hwmon channel and reading it every two seconds, and the brcmfmac
+  BCM4355 doorbell fix and the reworked t2-suspend v3 series (upstream
+  replaced the flowring-delete patch with a BCM4377 tx-status one and made
+  the host-ready doorbell skip BCM4377-specific).
 - **`t2-gpu-preboot` is systemd-boot only, and unproven on hardware.** The
   module asserts `boot.loader.systemd-boot.enable`, because the image is
   placed with its `extraFiles` and the chainload path is substituted at build
