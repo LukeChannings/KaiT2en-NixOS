@@ -323,8 +323,7 @@ in
     apfs = {
       enable = lib.mkOption {
         type = lib.types.bool;
-        default = lib.versionOlder config.boot.kernelPackages.kernel.version "7.3";
-        defaultText = lib.literalExpression ''config.boot.kernelPackages.kernel.version < "7.3"'';
+        default = true;
         description = ''
           nixpkgs' out-of-tree `apfs` driver (linux-apfs-rw), for mounting the
           internal macOS APFS volumes read-only. This replaces the vendored
@@ -332,15 +331,6 @@ in
           autoloaded on mount rather than listed in
           {option}`hardware.kait2en.loadModules`. The userspace tools are
           `apfsprogs`, which the profiles install unconditionally.
-
-          Defaults on only below 7.3, because that is where it compiles: 7.3
-          removed the unused `bool excl` argument from
-          `inode_operations.create` while apfs 0.3.21 still defines
-          `apfs_create()` with it, so on 7.3 the build dies in modpost (nixpkgs
-          does not mark it broken, so nothing catches it at evaluation). In
-          practice that means it is on under {option}`hardware.kait2en.zfs`,
-          which pins 7.2, and off on the default 7.3 kernel. Setting it `true`
-          on 7.3 is rejected by an assertion rather than left to fail mid-build.
         '';
       };
 
@@ -368,18 +358,6 @@ in
           `force_igd` parameter (the incomplete boot-time IGD probe was dropped
           upstream). Passing `t2gmux.force_igd=1` would make the module fail to
           load. Remove this option from your configuration.
-        '';
-      }
-      {
-        assertion = cfg.apfs.enable -> lib.versionOlder config.boot.kernelPackages.kernel.version "7.3";
-        message = ''
-          hardware.kait2en.apfs.enable is on, but the configured kernel is
-          ${config.boot.kernelPackages.kernel.version} and apfs does not build on the 7.3 series:
-          7.3 removed the `bool excl` argument from inode_operations.create and
-          apfs 0.3.21 still defines apfs_create() with it, so the build fails in
-          modpost. Either set hardware.kait2en.apfs.enable = false, or boot a 7.2
-          kernel (hardware.kait2en.zfs). The apfsprogs userspace tools are
-          kernel-independent and remain available either way.
         '';
       }
     ];
