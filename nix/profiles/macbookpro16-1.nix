@@ -49,6 +49,9 @@
   };
 
   services.t2-touchbar.enable = lib.mkDefault true;
+  # install-apps.sh / kait2en-update: the icon maker for the Touch Bar's
+  # personal keys, offered wherever there is a Touch Bar.
+  services.t2-dfr-creator.enable = lib.mkDefault true;
   services.kait2en-suspend.enable = lib.mkDefault true;
   services.kait2en-rtc-sync.enable = lib.mkDefault true;
   services.t2-ave.enable = lib.mkDefault true;

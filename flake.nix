@@ -185,6 +185,7 @@
             t2-debug = ./nix/modules/t2-debug;
             t2-truetone = ./nix/modules/t2-truetone;
             t2-power-indicator = ./nix/modules/t2-power-indicator;
+            t2-dfr-creator = ./nix/modules/t2-dfr-creator;
             t2-sidecar = ./nix/modules/t2-sidecar;
             t2-drop = ./nix/modules/t2-drop;
             t2-airshare = ./nix/modules/t2-airshare;
