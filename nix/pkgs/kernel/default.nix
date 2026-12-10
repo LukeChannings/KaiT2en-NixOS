@@ -39,11 +39,13 @@
 # If nixpkgs doesn't ship that exact series yet, take the nearest lower one.
 # Any bump must re-check the SPI-HID ABI patch below against the new kernel's
 # include/linux/hid.h (drop the patch if HID_SPI_DEVICE went in-tree; rebase
-# it if the hunk drifted).
+# it if the hunk drifted). It must also stay within the series nixpkgs' `zfs`
+# supports: `check-macbookair9-1-zfs` fails evaluation if it does not.
 #
-# `baseKernel` is a parameter only so the ZFS variant (nix/modules/kait2en-zfs)
-# can hold back to the newest series OpenZFS supports, from the nixpkgs-zfs
-# input; everything else takes the default.
+# `baseKernel` is a parameter so that a kernel OpenZFS has not caught up with
+# can be held back for ZFS hosts alone, from a rev-pinned nixpkgs input
+# (nix/modules/kait2en-zfs documents the recipe). Nothing passes it today;
+# everything takes the default.
 {
   pkgs,
   baseKernel ? pkgs.linux_7_3, # ← kernel bumps touch only this line

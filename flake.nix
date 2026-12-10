@@ -12,14 +12,6 @@
   inputs = {
     nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
 
-    # Held back for ZFS (nix/modules/kait2en-zfs): OpenZFS 2.4.4 supports
-    # kernels up to 7.2, and nixpkgs removed linux_7_2 (end of life) on
-    # 2026-11-06. This is the last nixos-unstable carrying it (7.2.13, the
-    # final 7.2 release); only its base kernel is used. Pinned by rev so
-    # `nix flake update` cannot move it past the removal. Drop it once
-    # nixpkgs' zfs supports the series nix/pkgs/kernel selects.
-    nixpkgs-zfs.url = "github:nixos/nixpkgs/1d060086d60cb76a40cf37109f979d88a5bd6396";
-
     flake-parts.url = "github:hercules-ci/flake-parts";
     flake-parts.inputs.nixpkgs-lib.follows = "nixpkgs";
 
@@ -76,38 +68,17 @@
             check-macbookpro16-1 = mkCheckSystem ./nix/profiles/macbookpro16-1.nix [ ];
             check-macbookpro16-4 = mkCheckSystem ./nix/profiles/macbookpro16-4.nix [ ];
             check-macbookair9-1 = mkCheckSystem ./nix/profiles/macbookair9-1.nix [ ];
-            # ZFS on the held-back 7.2 kernel (nix/modules/kait2en-zfs): every
-            # out-of-tree module and patched driver built against that kernel.
+            # ZFS on the KaiT2en kernel (hardware.kait2en.zfs). Costs only the
+            # zfs module on top of the profile above, and fails evaluation —
+            # the module's assertion, naming both versions — when a kernel bump
+            # outruns OpenZFS.
             check-macbookair9-1-zfs = mkCheckSystem ./nix/profiles/macbookair9-1.nix [
-              kait2enZfsPin
               {
                 hardware.kait2en.zfs.enable = true;
                 networking.hostId = "8425e349";
               }
             ];
-            # The same on a hybrid profile, which leaves `gpuRuntimePm` on. ZFS
-            # used to assert it off, because upstream rebased the series onto
-            # 7.3; patches/runtime/gpu-runtime-pm/7.2 carries the four entries
-            # that need it, so the dGPU keeps GMUX runtime PM here too. This
-            # gates the composition; `gpu-runtime-pm-zfs` below gates the build.
-            check-macbookpro16-1-zfs = mkCheckSystem ./nix/profiles/macbookpro16-1.nix [
-              kait2enZfsPin
-              {
-                hardware.kait2en.zfs.enable = true;
-                networking.hostId = "3f1c90d4";
-              }
-            ];
           };
-
-        # nix/modules/kait2en-zfs is imported by the aggregate like every other
-        # module, but it cannot reach the pinned nixpkgs-zfs input by itself: a
-        # module imported by path sees no `inputs`. This hands the input over
-        # through the option the module reads, and is mixed into the
-        # nixosModules below (and into the ZFS build gate, which is built from
-        # a profile path rather than from nixosModules.default).
-        kait2enZfsPin = {
-          hardware.kait2en.zfs.nixpkgs = inputs.nixpkgs-zfs;
-        };
       in
       {
         imports = [ inputs.treefmt-nix.flakeModule ];
@@ -160,12 +131,7 @@
           # build. `default` imports all of them; the per-app modules are
           # exposed too.
           nixosModules = {
-            default = {
-              imports = [
-                ./nix/modules
-                kait2enZfsPin
-              ];
-            };
+            default = ./nix/modules;
             kait2en-kernel = ./nix/modules/kait2en-kernel;
             brcm-firmware = ./nix/modules/brcm-firmware;
             t2-fan-control = ./nix/modules/t2-fan-control;
@@ -191,16 +157,8 @@
             t2-airshare = ./nix/modules/t2-airshare;
             kait2en-utilities = ./nix/modules/kait2en-utilities;
             # Also reachable from `default`; kept as its own output so it can
-            # be added to a config built from `nixosProfiles.*`, which import
-            # ./nix/modules by path and so get the option but not the pin.
-            # Boots the KaiT2en kernel on 7.2 so ZFS works
-            # (hardware.kait2en.zfs.enable).
-            kait2en-zfs = {
-              imports = [
-                ./nix/modules/kait2en-zfs
-                kait2enZfsPin
-              ];
-            };
+            # be added to a config built from `nixosProfiles.*`.
+            kait2en-zfs = ./nix/modules/kait2en-zfs;
           };
 
           # Home-manager modules. `kait2en-utilities` is the declarative
@@ -280,12 +238,6 @@
             # Applied directly (not callPackage) so the kernel's own chainable
             # `.override` survives for linuxPackagesFor/boot.kernelPackages.
             kait2enKernel = import ./nix/pkgs/kernel { inherit pkgs; };
-            # The same on the held-back 7.2 base kernel from nixpkgs-zfs, which
-            # `hardware.kait2en.zfs` boots (nix/modules/kait2en-zfs).
-            kait2enZfsKernel = import ./nix/pkgs/kernel {
-              inherit pkgs;
-              baseKernel = inputs.nixpkgs-zfs.legacyPackages.${pkgs.stdenv.hostPlatform.system}.linux_7_2;
-            };
             # Modules built against the KaiT2en kernel, so each is buildable on
             # its own from the flake and the HID drivers find the SPI-HID
             # symbols.
@@ -301,20 +253,9 @@
                 default = kait2enKernel;
                 # The patched KaiT2en kernel (Fedora-matched base + SPI-HID ABI patch).
                 kernel = kait2enKernel;
-                # The same, on the 7.2 base kernel from nixpkgs-zfs, for ZFS
-                # (hardware.kait2en.zfs).
-                kernel-zfs = kait2enZfsKernel;
                 inherit audioUcmConf;
                 # amdgpu + the gpu-runtime-pm series (hardware.kait2en.gpuRuntimePm).
                 gpu-runtime-pm = pkgs.callPackage ./nix/pkgs/gpu-runtime-pm { kernel = kait2enKernel; };
-                # The same against the held-back 7.2 kernel, where the series
-                # resolves through patches/runtime/gpu-runtime-pm/7.2. This is
-                # the gate on those rebases: a ZFS host enables gpuRuntimePm
-                # too, and nothing else would catch an entry that stopped
-                # applying or compiling there.
-                gpu-runtime-pm-zfs = pkgs.callPackage ./nix/pkgs/gpu-runtime-pm {
-                  kernel = kait2enZfsKernel;
-                };
                 # brcmfmac + Broadcom Bluetooth with the wireless series (hardware.kait2en.wireless).
                 wireless = pkgs.callPackage ./nix/pkgs/wireless { kernel = kait2enKernel; };
                 # thunderbolt + the thunderbolt series (hardware.kait2en.thunderbolt).

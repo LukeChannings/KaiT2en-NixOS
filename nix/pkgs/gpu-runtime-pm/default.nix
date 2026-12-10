@@ -18,23 +18,18 @@
 # build needs.
 #
 # Per-series rebases. Upstream's series targets whichever kernel Fedora stable
-# ships — currently 7.3, the series nix/pkgs/kernel selects. The ZFS variant
-# (nix/modules/kait2en-zfs) holds the kernel back to 7.2, where some of those
-# patches do not apply: 7.3 split `amdgpu_dm.c` into `amdgpu_dm_connector.c`,
-# `amdgpu_dm_backlight.c` and friends, and changed `smu_set_ac_dc`'s
-# signature. A couple are also 7.3-only workarounds that would misapply to
-# code 7.2 does not have.
-#
-# So each `series` entry is resolved against a directory named for the
-# kernel's `major.minor` before falling back to the top-level patch:
+# ships, so a kernel held back behind that series may not take every patch.
+# Each `series` entry is resolved against a directory named for the kernel's
+# `major.minor` before falling back to the top-level patch:
 #
 #   <major>.<minor>/<name>        a copy of <name> rebased onto that series
 #   <major>.<minor>/<name>.skip   <name> is not needed there; the file says why
 #
-# That lets a held-back series carry overrides for just the entries that need
-# them (see ../../../patches/runtime/gpu-runtime-pm/7.2/README.md). `series`
-# stays the single source of ordering either way, and a kernel bump that
-# resolves a divergence is a matter of deleting the override file.
+# None exist today: the kernel follows upstream's series. They come back when a
+# kernel is held back behind it — `hardware.kait2en.zfs` did exactly that on
+# 7.2 while OpenZFS lagged (nix/modules/kait2en-zfs). `series` stays the single
+# source of ordering either way, and a kernel bump that resolves a divergence
+# is a matter of deleting the override file.
 #
 # The patch dir is content-addressed on its own (builtins.path), so unrelated
 # repo edits do not rebuild the module.
