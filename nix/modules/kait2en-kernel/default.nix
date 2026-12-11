@@ -346,9 +346,22 @@ in
 
       package = lib.mkOption {
         type = lib.types.package;
-        default = config.boot.kernelPackages.apfs;
-        defaultText = lib.literalExpression "config.boot.kernelPackages.apfs";
-        description = "The apfs module package, built against the running kernel.";
+        default = pkgs.linux-apfs-rw.override {
+          apfs = config.boot.kernelPackages.apfs;
+        };
+        defaultText = lib.literalExpression "pkgs.linux-apfs-rw rebound to config.boot.kernelPackages.apfs";
+        description = ''
+          The apfs module package, built against the running kernel. Defaults to
+          `pkgs.linux-apfs-rw` — which the KaiT2en overlay (`overlays.default`,
+          which flake.nix attaches to this module's export and to the profiles)
+          makes the T2 inline-AES variant from
+          `third-party/linux-apfs-rw` — rebound from the overlay's default kernel
+          to the one actually booted. That variant is identical to nixpkgs'
+          `apfs` unless mounted with `-o t2vek=,t2base=`, in which case it reads
+          the hardware-encrypted internal macOS data volume via the patched
+          nvme's inline-crypto READ. Override with
+          `config.boot.kernelPackages.apfs` for the stock driver.
+        '';
       };
     };
 

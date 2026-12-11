@@ -10,7 +10,7 @@
 //! The 16-byte **unlock token** goes in the authData field: the SEP mints it on
 //! passcode validation and rejects enroll with -3 without it (proven). It is the
 //! credential-set ID produced by the host-mailbox registration recipe
-//! (`tools/t2-sep-mint.py`: load keybag -> scrd ContextCreate(0x24) ->
+//! (the external SEP mint helper: load keybag -> scrd ContextCreate(0x24) ->
 //! PrepareContext(0x13) -> VerifyPolicy(0x03) -> aks verify-secret(0x21)).
 //!
 //! Two ways to supply it:
@@ -21,19 +21,19 @@
 //!     mint prompts for the keybag password on the terminal; the password never
 //!     touches this process or argv.
 //!   * **manual** (`--token <32-hex>`): you already ran the mint elsewhere
-//!     (e.g. `t2-sep-mint.py --hold --show-credset`) and paste its credset.
+//!     (with `--hold --show-credset`) and paste its credset.
 //!
 //! With no token the tool still sends the request so the -3 can be confirmed,
 //! but it cannot enrol.
 //!
 //! Why only the credset (and not a host `SetCredentialAvailable`) is needed:
-//! HYPOTHESES 13.1a/13.1b. The Linux host-mailbox scrd connection (ep10) holds
+//! the Linux host-mailbox scrd connection (ep10) holds
 //! cap1=0xff0fffff / cap2=0, so it can AddCredential / VerifyPolicy but NOT the
 //! gated SetCredentialAvailable (cap2 & 0x900 = sbio|sprl, internal apps only).
 //! It does not need to: the macOS host enroll sequence never calls it either;
 //! once the passcode credset is authorized, sbio marks the sensor device-group
 //! available internally during the EnrollMode we drive, and the ACM store is a
-//! global by-ID pool (12.2) so that marking is visible to this connection's
+//! global by-ID pool, so that marking is visible to this connection's
 //! EnrollMode by-ID lookup.
 //!
 //! **Precondition — the user keybag must be UNLOCKED.** Authorizing the credset
@@ -41,16 +41,16 @@
 //! Catacomb needs the user keybag's class keys, i.e. the matcher keybag in the
 //! unlocked state. The recipe does NOT provide that: `verify-secret` authorizes
 //! a credential but does not unlock, and even an explicit host-mailbox unlock
-//! would hit a different keybag instance than the matcher's (HYPOTHESES
-//! 10.3/09.11d), with no credential-only unlock path. From Linux the keybag is
+//! would hit a different keybag instance than the matcher's, with no
+//! credential-only unlock path. From Linux the keybag is
 //! unlocked only by the warm workflow: log in on macOS this boot, then
 //! warm-restart to Linux (cold pure-Linux unlock is G1/BRANCH C, unavailable).
 //! This tool reads `GetSKSLockState` (0 = unlocked) over the same BridgeXPC
 //! session before arming and refuses to proceed on a locked keybag unless you
 //! pass `--ignore-lock`.
 //!
-//! Capture-loop note (proven by static RE of the T2 `sbio-triton` SEP app,
-//! HYPOTHESES 09.4c/09.5-prep/09.5-prep.2): `RequestTopologyOfTemplate` (17) and
+//! Capture-loop note (proven by static RE of the T2 `sbio-triton` SEP app):
+//! `RequestTopologyOfTemplate` (17) and
 //! `EnrollContinue` (14) are SEP no-ops here — cmd 17 returns 45, cmd 14 returns
 //! 22 — because the Mesa sensor engine advances the enrollment itself. So those
 //! commands are sent only for macOS parity and their status is advisory, never
@@ -75,7 +75,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use t2_biometrickit::{Event, Session, proto};
 
-/// Holds the minting child (`t2-sep-mint.py --hold`) alive for the duration of
+/// Holds the minting child (the mint helper run with `--hold`) alive for the duration of
 /// the enroll so its authorized credset stays resolvable on `/dev/t2sep`, and
 /// releases it (SIGTERM -> the mint closes the device) when dropped.
 struct MintGuard(Child);
@@ -94,6 +94,9 @@ impl Drop for MintGuard {
 /// /dev/tty, not our pipe) and show its diagnostics; only stdout is captured,
 /// whose single line is the credset hex.
 fn run_mint(args: &Args) -> Result<(MintGuard, Vec<u8>)> {
+    if args.mint.is_empty() {
+        bail!("integrated mode needs the SEP mint helper: set --mint or $T2_SEP_MINT");
+    }
     let mut cmd = Command::new("python3");
     cmd.arg(&args.mint)
         .arg("--hold")
@@ -147,7 +150,7 @@ fn parse_args() -> Result<Args> {
     let mut keybag = None;
     let mut handle = None;
     let mut session = 1u64;
-    let mut mint = std::env::var("T2_SEP_MINT").unwrap_or_else(|_| "tools/t2-sep-mint.py".into());
+    let mut mint = std::env::var("T2_SEP_MINT").unwrap_or_default();
     let mut commit = false;
     let mut yes = false;
     let mut ignore_lock = false;

@@ -27,6 +27,7 @@
 {
   imports = [
     ./kait2en-kernel
+    ./kait2en-apfs-vek
     ./brcm-firmware
     ./t2-fan-control
     ./t2-smc-control

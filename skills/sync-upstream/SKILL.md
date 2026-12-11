@@ -65,14 +65,35 @@ resolution poisons every pass that follows:
 
 | Paths | Expected resolution |
 |---|---|
-| `modules/**`, `apps/**`, `t2-services/**`, `dsp/**` *sources*, `scripts/`, `assets/`, `auto-installer/`, `packaging/`, `third-party/`, `website/`, `patches/**` except `patches/nixos`, docs/licences | **theirs** |
-| `flake.nix`, `flake.lock`, `nix/**`, `patches/nixos/**`, `skills/**`, `apps/*/package.nix`, `t2-services/*/package.nix`, `dsp/package.nix`, `apps/default.nix`, `modules/default.nix`, `Justfile`, `treefmt.nix`, `default.nix`, `shell.nix`, `.envrc`, `.zed/**`, `.forgejo/**`, `.github/workflows/lint.yaml` | **ours** (reconciled by you, not by the merge) |
+| `modules/**`, `apps/**`, `t2-services/**`, `dsp/**` *sources*, `scripts/`, `assets/`, `auto-installer/`, `packaging/`, `third-party/` (except the three KAIT2EN files below), `website/`, `patches/**` except `patches/nixos`, docs/licences | **theirs** |
+| `flake.nix`, `flake.lock`, `nix/**`, `patches/nixos/**`, `skills/**`, `apps/*/package.nix`, `t2-services/*/package.nix`, `dsp/package.nix`, `apps/default.nix`, `modules/default.nix`, `third-party/linux-apfs-rw/{package.nix,KAIT2EN.md,linux-apfs-rw-t2-crypto.patch}`, `Justfile`, `treefmt.nix`, `default.nix`, `shell.nix`, `.envrc`, `.zed/**`, `.forgejo/**`, `.github/workflows/lint.yaml` | **ours** (reconciled by you, not by the merge) |
 | upstream's `.github/workflows/*.yml` (`installer`, `pages`, `kernel-copr`, `blog-discord`, `upstream-discord`) | **absent** — Fedora-specific, deleted deliberately; this fork's CI is Forgejo. Do not restore them. |
 
 Verify with `git show --stat $MERGE -- nix/ flake.nix apps/default.nix
 modules/default.nix patches/nixos/` (expect empty) and
 `git show --stat $MERGE -- .github/` (expect empty). If the merge went wrong,
 fix it as a commit on top rather than re-merging — the PR is already open.
+
+### The one KAIT2EN change inside an upstream script
+
+`scripts/` resolves **theirs**, which is right for every file in it but one:
+`scripts/fedora/install-dkms-modules.sh` carries a local change that takes
+`third-party/linux-apfs-rw` through `linux-apfs-rw-t2-crypto.patch` before
+handing it to DKMS — `APFS_T2_PATCH`, `apply_apfs_t2_patch`, the
+`extra_excludes` array and the `patch` entry in `require_command`. A clean
+"theirs" resolution drops it **silently**: the installer keeps working and
+quietly builds a stock `apfs`, so nothing fails and the encrypted macOS data
+volume simply stops mounting.
+
+After every sync, check it is still there:
+
+```bash
+grep -q apply_apfs_t2_patch scripts/fedora/install-dkms-modules.sh ||
+  echo 'the APFS T2 patch step was lost in the merge — restore it'
+```
+
+If upstream ever applies the patch itself, or vendors a patched tree, drop the
+local change instead of reconciling it.
 
 If the delta contains a structural upheaval you cannot resolve confidently in
 one pass (a directory split, a build-system rewrite), reconcile the rest, land
@@ -446,7 +467,11 @@ enum + consider a new profile.
 `website/`, `data/`, `scripts/{ci,copr,macos,tests}`, `auto-installer/`,
 `packaging/` (incl. `packaging/lifecycle`, apart from the
 `configure_dsp_pipewire` semantics above), `apps/deprecated/`,
-`third-party/` (only hex2hcd; unused), `assets/{plymouth,gdm,vornehm}` and the other
+`third-party/hex2hcd` (unused) and the vendored upstream sources under
+`third-party/linux-apfs-rw` (the Nix package patches nixpkgs' pinned `apfs`
+release rather than this copy — but the Fedora DKMS path *does* patch it, so
+re-check that `linux-apfs-rw-t2-crypto.patch` still applies to both bases
+whenever either moves), `assets/{plymouth,gdm,vornehm}` and the other
 logos (the "vornehm" GNOME/Firefox/Ptyxis theme with
 `scripts/fedora/install-vornehm.sh`), `scripts/fedora/{acpi-autofix.py, install-acpi-fixes.sh}` (runtime ACPI
 table extraction — candidate for a future port),

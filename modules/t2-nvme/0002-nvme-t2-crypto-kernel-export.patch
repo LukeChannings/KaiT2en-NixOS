@@ -1,0 +1,100 @@
+--- a/ioctl.c
++++ b/ioctl.c
+@@ -674,6 +674,97 @@
+ 	return ret;
+ }
+ 
++/*
++ * t2nvme_crypto_read_kern - in-kernel inline-crypto READ for other modules.
++ *
++ * KaiT2en: lets linux-apfs-rw (apfs.ko) read the T2-hardware-
++ * encrypted macOS APFS volume by issuing the same ANS2 inline-AES READ as the
++ * NVME_IOCTL_CRYPTO_IO ioctl, but into a KERNEL buffer. @bdev may be a
++ * partition; the namespace is resolved from its gendisk (handling multipath).
++ * @slba is the ABSOLUTE namespace LBA, @cdw14 the AES-XTS tweak, @key64 the
++ * 64-byte wrapped key. Read-only (opcode 0x02). Exported GPL; apfs references
++ * it weakly, so apfs loads even against an unpatched nvme.
++ */
++static int __t2nvme_crypto_read_ns(struct nvme_ns *ns, u64 slba, u32 nlb,
++		u32 cdw13, u32 cdw14, const u8 *key64, void *buf, u32 len)
++{
++	struct nvme_command c;
++	struct request *req;
++	int ret;
++
++	memset(&c, 0, sizeof(c));
++	c.rw.opcode = nvme_cmd_read;
++	c.rw.nsid   = cpu_to_le32(ns->head->ns_id);
++	c.rw.slba   = cpu_to_le64(slba);
++	c.rw.length = cpu_to_le16((__u16)nlb);		/* CDW12 NLB, 0-based */
++	c.rw.dsmgmt = cpu_to_le32(cdw13);		/* CDW13 (0x1300) */
++	c.rw.reftag = cpu_to_le32(cdw14);		/* CDW14 = AES-XTS tweak */
++	c.rw.flags |= 0x04;				/* 64B wrapped key: CDW0 bit10 */
++
++	/*
++	 * Mirror __nvme_submit_sync_cmd (the proven kernel-buffer path): a plain
++	 * blk_mq_alloc_request + nvme_init_request, NOT nvme_alloc_user_request
++	 * (which sets NVME_REQ_USERCMD and forces an SGL DMA the ANS2 crypto path
++	 * does not take).  blk_rq_map_kern then maps the kernel buffer.
++	 */
++	req = blk_mq_alloc_request(ns->queue, nvme_req_op(&c), 0);
++	if (IS_ERR(req)) {
++		pr_err("t2nvme: alloc_request failed %ld\n", PTR_ERR(req));
++		return PTR_ERR(req);
++	}
++	nvme_init_request(req, &c);
++	req->timeout = 0;
++	ret = blk_rq_map_kern(req, buf, len, GFP_KERNEL);
++	if (ret) {
++		pr_err("t2nvme: blk_rq_map_kern(len=%u) failed %d\n", len, ret);
++		goto out;
++	}
++	memcpy(nvme_req(req)->crypto_ext, key64, 64);
++	nvme_req(req)->crypto_klen = 64;
++	nvme_req(req)->crypto_dump = 0;
++	ret = nvme_execute_rq(req, false);
++	if (ret)
++		pr_err("t2nvme: execute_rq(slba=%llu tweak=%u) ret %d\n",
++		       (unsigned long long)slba, cdw14, ret);
++out:
++	blk_mq_free_request(req);
++	return ret;
++}
++
++int t2nvme_crypto_read_kern(struct block_device *bdev, u64 slba, u32 nlb,
++		u32 cdw13, u32 cdw14, const u8 *key64, void *buf, u32 len)
++{
++	struct gendisk *disk;
++
++	if (!bdev || !bdev->bd_disk || !key64 || !buf)
++		return -EINVAL;
++	if (!len || len > (1u << 20))
++		return -EINVAL;
++	disk = bdev->bd_disk;
++
++#ifdef CONFIG_NVME_MULTIPATH
++	if (nvme_disk_is_ns_head(disk)) {
++		struct nvme_ns_head *head = disk->private_data;
++		struct nvme_ns *ns;
++		int srcu_idx, ret;
++
++		srcu_idx = srcu_read_lock(&head->srcu);
++		ns = nvme_find_path(head);
++		if (!ns) {
++			srcu_read_unlock(&head->srcu, srcu_idx);
++			return -ENODEV;
++		}
++		ret = __t2nvme_crypto_read_ns(ns, slba, nlb, cdw13, cdw14,
++					      key64, buf, len);
++		srcu_read_unlock(&head->srcu, srcu_idx);
++		return ret;
++	}
++#endif
++	return __t2nvme_crypto_read_ns(disk->private_data, slba, nlb, cdw13,
++				       cdw14, key64, buf, len);
++}
++EXPORT_SYMBOL_GPL(t2nvme_crypto_read_kern);
++
+ static int nvme_ns_ioctl(struct nvme_ns *ns, unsigned int cmd,
+ 		void __user *argp, unsigned int flags, bool open_for_write)
+ {

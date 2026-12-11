@@ -57,8 +57,8 @@ they live in reserved RAM the page allocator never owns. A stale SEP write can
 then only land in that region, and `modprobe -r t2sep` / reload is safe.
 
 The region **must be SEP-reachable**: the SEP's MDMA engine DMAs to the raw
-physical address and panics (`:SEPD/MDMA:`) on anything above its reach (~16 GiB;
-plan 34). We therefore reserve a **fixed low address** with `memmap=` rather than
+physical address and panics (`:SEPD/MDMA:`) on anything above its reach (~16 GiB);
+We therefore reserve a **fixed low address** with `memmap=` rather than
 `reserve_mem=` -- `reserve_mem=` can't pin an address and its top-down placement
 lands high (it hit ~18 GiB on a 16 GiB machine and crashed the SEP).
 
@@ -75,7 +75,7 @@ The driver refuses `ool_phys` if the region is above the SEP's reach
 a wrong/un-reserved address **fails safe** instead of crashing or corrupting.
 `ool_status` reports `pool=1` when the region is active. Requires `iommu=pt`
 (identity domain): the SEP is handed the raw physical address as its device
-address, which is only correct when the IOMMU does not translate (plan 22.C/D).
+address, which is only correct when the IOMMU does not translate.
 
 ### Fallback: pinned shared RAM
 
@@ -104,9 +104,9 @@ operation and off by default.
 `tests/run.sh` is a host unit test (no kernel or hardware needed) for the AKS
 ep7 request wire format. It compiles the real driver builder from `t2sep_aks.h`
 and asserts it emits the exact v2 `GET_CAPABILITIES` frame the SEP accepts —
-byte-identical to the userspace golden shared with `t2-sep-mint.py` and `sepctl`
+byte-identical to the userspace golden shared with `t2-apfs-vek`'s
 `mailbox.rs`. A drift back to the old v1 `0x48`/version-1 header (which panics
-the SEP's `SEPD/MDMA` DMA engine on a warm ep7, Plan 34) fails this test or the
+the SEP's `SEPD/MDMA` DMA engine on a warm ep7) fails this test or the
 compile-time `static_assert`s in `t2sep_aks.h`.
 
 ```text

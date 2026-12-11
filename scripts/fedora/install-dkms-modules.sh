@@ -7,7 +7,7 @@ source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/lib.sh"
 require_root
 require_repo_root
 require_fedora
-require_command dkms make install rm chown mktemp depmod sed tar find grep
+require_command dkms make install rm chown mktemp depmod sed tar find grep patch
 require_kernel_headers
 
 MODULES=(
@@ -222,11 +222,46 @@ dkms_module_version_installed() {
 	dkms status -m "$name" -v "$version" -k "$kernel" 2>/dev/null | grep -Fq ': installed'
 }
 
+# third-party/linux-apfs-rw is a byte-identical copy of upstream, so that it
+# stays trivial to re-sync. The Apple T2 inline-AES read support therefore sits
+# beside it as a patch (see third-party/linux-apfs-rw/KAIT2EN.md) and is applied
+# to the DKMS copy under /usr/src rather than to the tree in the repository.
+#
+# It is opt-in at runtime: with no extra mount options the module behaves
+# exactly like stock linux-apfs-rw, and it engages only when mounted
+# `-o t2vek=<wrapped VEK>,t2base=<partition first-LBA>`. The nvme entry point it
+# calls (`t2nvme_crypto_read_kern`, from the patched nvme that
+# install-dkms-modules.sh's sibling steps provide) is referenced weakly, so the
+# module still builds and loads without it and the feature just returns -ENODEV.
+APFS_T2_PATCH="$REPO_ROOT/third-party/linux-apfs-rw/linux-apfs-rw-t2-crypto.patch"
+
+apply_apfs_t2_patch() {
+	local dst=$1 rel="${APFS_T2_PATCH#"$REPO_ROOT/"}"
+
+	[[ -f "$APFS_T2_PATCH" ]] || fail "missing APFS T2 crypto patch: $rel"
+
+	# The copy is freshly extracted on every run, so the patch can only ever be
+	# unapplied here — no already-applied tolerance needed, unlike the in-tree
+	# driver rebuilds in lib.sh's apply_patch_if_needed.
+	patch -d "$dst" -p1 --dry-run --batch --forward --fuzz=3 \
+		--no-backup-if-mismatch <"$APFS_T2_PATCH" >/dev/null 2>&1 ||
+		fail "APFS T2 crypto patch does not apply to the vendored linux-apfs-rw: $rel"
+
+	info "applying $rel"
+	patch -d "$dst" -p1 --batch --forward --fuzz=3 \
+		--no-backup-if-mismatch <"$APFS_T2_PATCH"
+}
+
 copy_module_source() {
 	local name=$1 src dst version
+	local -a extra_excludes=()
 	src="$REPO_ROOT/modules/$name"
 	if [[ "$name" == "linux-apfs-rw" ]]; then
 		src="$REPO_ROOT/third-party/linux-apfs-rw"
+		# The Nix packaging and the patch itself are not part of the DKMS
+		# source tree. The patch is applied below, so shipping it alongside
+		# the patched sources would only make the copy look unpatched.
+		extra_excludes=(--exclude='package.nix' --exclude='*.patch')
 	fi
 	[[ -f "$src/dkms.conf" ]] || fail "missing dkms.conf for $name"
 	version="$(sed -n 's/^PACKAGE_VERSION="\([^"]*\)".*/\1/p' "$src/dkms.conf")"
@@ -245,7 +280,12 @@ copy_module_source() {
 		--exclude='.*.cmd' \
 		--exclude='Module.symvers' \
 		--exclude='modules.order' \
+		"${extra_excludes[@]}" \
 		-cf - . | tar -C "$dst" -xf -
+
+	if [[ "$name" == "linux-apfs-rw" ]]; then
+		apply_apfs_t2_patch "$dst"
+	fi
 
 	if [[ "$name" == "apple-t2-bridge" ]]; then
 		local component component_src

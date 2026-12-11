@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
+/* Copyright (C) 2026 Luke Channings <luke@channings.me> */
 /*
  * t2sep AKS (AppleKeyStore, ep7) request wire format -- version 2.
  *
@@ -8,11 +9,11 @@
  * in-kernel (t2sep_main.c) and in the host unit test (tests/t2sep_aks_test.c)
  * that exercises the real builder against the known-good golden vector.
  *
- * Plan 34 (SEPD/MDMA): a silent drift back to the old v1 0x48 / version-1
+ * SEPD/MDMA hazard: a silent drift back to the old v1 0x48 / version-1
  * header mis-frames the request -- the SEP reads the body 8 bytes early, derives
  * a bogus sub-buffer length, and faults its MDMA DMA engine on a warm-alive ep7
  * (a deterministic ":SEPD/MDMA:" panic). The known-good userspace path
- * (t2-sep-mint.py / sepctl mailbox.rs, proven warm in HYPOTHESES 09.9) emits
+ * (t2-apfs-vek mailbox.rs, proven warm) emits
  * exactly the layout below: length-prefix 0x50, version 2, usec_time @ 0x14,
  * clock_id at the tail (@ 0x48), total header 0x50 bytes.
  */
@@ -36,7 +37,7 @@ struct t2sep_aks_header {
 	__le64 clock_id;
 } __packed;
 
-/* Pin the v2 wire layout at compile time (Plan 34.C); v1 drift won't build. */
+/* Pin the v2 wire layout at compile time; v1 drift won't build. */
 static_assert(sizeof(struct t2sep_aks_header) == T2SEP_AKS_HEADER_SIZE);
 static_assert(T2SEP_AKS_HEADER_VERSION == 2);
 static_assert(T2SEP_AKS_HEADER_SIZE == 0x50);
@@ -71,7 +72,7 @@ static inline void t2sep_aks_put_le64(void *p, u64 v)
  * Lay out the read-only GET_CAPABILITIES request at the start of an OOL buffer
  * the caller has already zeroed over [buf, T2SEP_AKS_CAP_REQUEST_SIZE). The two
  * timestamp fields are both derived from a single nanosecond reading `ns`, the
- * same way the proven userspace path does (t2-sep-mint.py `time.time_ns()`):
+ * same way the proven userspace path does:
  *   [0x00] u32  length prefix = header size (0x50)
  *   [0x04] u8[16] digest            (left zero; the caller fills it)
  *   [0x14] u32  version (= 2)
