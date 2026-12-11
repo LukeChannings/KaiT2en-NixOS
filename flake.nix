@@ -33,6 +33,7 @@
   outputs =
     inputs@{ flake-parts, nixpkgs, ... }:
     flake-parts.lib.mkFlake { inherit inputs; } (
+      { config, ... }:
       let
         # Minimal per-profile NixOS systems used purely as build gates: does
         # the whole stack — patched kernel, every out-of-tree module, the app
@@ -49,6 +50,7 @@
                 system = "x86_64-linux";
                 modules = extraModules ++ [
                   profile
+                  kait2enOverlayPin
                   (
                     { lib, ... }:
                     {
@@ -108,9 +110,36 @@
         kait2enZfsPin = {
           hardware.kait2en.zfs.nixpkgs = inputs.nixpkgs-zfs;
         };
+
+        # The same hand-over for the overlay. `hardware.kait2en.apfs.package`
+        # defaults to `pkgs.linux-apfs-rw` and
+        # `hardware.kait2en.apfs.dynamicVek.package` to `pkgs.kait2en.t2-apfs-vek`,
+        # neither of which exists until the overlay is applied — and a module or
+        # profile reached by path cannot apply it itself. `withOverlay` below
+        # attaches this to exactly the three exports whose option defaults read
+        # those attributes, so importing, say, `nixosModules.t2-fan-control`
+        # into an unrelated system does not quietly shadow that system's
+        # `pkgs.linux-apfs-rw`. Applying it twice (several of these imported
+        # together, or a consumer who also adds `overlays.default` by hand) is a
+        # no-op.
+        kait2enOverlayPin = {
+          nixpkgs.overlays = [ config.flake.overlays.default ];
+        };
+        withOverlay = module: {
+          imports = [
+            module
+            kait2enOverlayPin
+          ];
+        };
       in
       {
-        imports = [ inputs.treefmt-nix.flakeModule ];
+        imports = [
+          inputs.treefmt-nix.flakeModule
+          # Builds `overlays.default` out of `perSystem.overlayAttrs` below,
+          # which keeps the overlay next to the `packages` it mirrors instead of
+          # in a second, hand-written copy.
+          inputs.flake-parts.flakeModules.easyOverlay
+        ];
 
         # T2 Macs are Intel x86_64 hardware, so every *package* here is
         # x86_64-linux only (guarded in `perSystem` below). The other systems
@@ -160,13 +189,17 @@
           # build. `default` imports all of them; the per-app modules are
           # exposed too.
           nixosModules = {
-            default = {
+            default = withOverlay {
               imports = [
                 ./nix/modules
                 kait2enZfsPin
               ];
             };
-            kait2en-kernel = ./nix/modules/kait2en-kernel;
+            # These two are the only modules whose option defaults read overlay
+            # attributes (`pkgs.linux-apfs-rw`, `pkgs.kait2en.t2-apfs-vek`), so
+            # they carry the overlay even when imported on their own.
+            kait2en-kernel = withOverlay ./nix/modules/kait2en-kernel;
+            kait2en-apfs-vek = withOverlay ./nix/modules/kait2en-apfs-vek;
             brcm-firmware = ./nix/modules/brcm-firmware;
             t2-fan-control = ./nix/modules/t2-fan-control;
             t2-smc-control = ./nix/modules/t2-smc-control;
@@ -190,11 +223,6 @@
             t2-drop = ./nix/modules/t2-drop;
             t2-airshare = ./nix/modules/t2-airshare;
             kait2en-utilities = ./nix/modules/kait2en-utilities;
-            # Also reachable from `default`; kept as its own output so it can
-            # be added to a config built from `nixosProfiles.*`, which import
-            # ./nix/modules by path and so get the option but not the pin.
-            # Boots the KaiT2en kernel on 7.2 so ZFS works
-            # (hardware.kait2en.zfs.enable).
             kait2en-zfs = {
               imports = [
                 ./nix/modules/kait2en-zfs
@@ -220,7 +248,7 @@
           # on that specific T2 Mac model's settings (currently the audio DSP
           # graph from t2bce-audio-dsp). Import the one matching your machine,
           # e.g. `imports = [ inputs.kait2en.nixosProfiles.macbookpro16-1 ];`.
-          nixosProfiles = {
+          nixosProfiles = nixpkgs.lib.mapAttrs (_: withOverlay) {
             macbookpro16-1 = ./nix/profiles/macbookpro16-1.nix;
             macbookpro16-4 = ./nix/profiles/macbookpro16-4.nix;
             macbookair9-1 = ./nix/profiles/macbookair9-1.nix;
@@ -229,27 +257,8 @@
           # The per-profile build-gate systems (see `checkConfigurations` above).
           nixosConfigurations = checkConfigurations;
 
-          # An overlay exposing the apps under pkgs (modules need an explicit
-          # kernel, so they stay behind `self.lib.<system>.kernelModulesFor`).
-          # The brcm-firmware builder is exposed too; it takes a macOS `version`,
-          # so `brcm-firmware` defaults to sonoma and `brcm-firmwareFor` lets you
-          # pick another (monterey/ventura/sonoma/tahoe).
-          overlays.default = final: _prev: {
-            kait2en = (final.callPackage ./apps { }) // {
-              kernelModulesFor = kernel: final.callPackage ./modules { inherit kernel; };
-              # The ALSA UCM2 tree carrying the Apple T2 split-channel profiles
-              # (stock alsa-ucm-conf + our AppleT2 use cases); the t2bce-audio-dsp
-              # NixOS module points ALSA_CONFIG_UCM2 at it.
-              t2bce_audio-alsa-ucm-conf = final.callPackage ./nix/pkgs/t2bce_audio-alsa-ucm-conf { };
-              # The Fedora-matched base kernel + the SPI-HID ABI patch the T2
-              # HID modules need (see nix/pkgs/kernel for the selection policy).
-              # Applied directly (not callPackage) so the kernel's own chainable
-              # `.override` survives for linuxPackagesFor/boot.kernelPackages.
-              kernel = import ./nix/pkgs/kernel { pkgs = final; };
-              brcm-firmwareFor = version: final.callPackage ./nix/pkgs/brcm-firmware { inherit version; };
-              brcm-firmware = final.callPackage ./nix/pkgs/brcm-firmware { version = "sonoma"; };
-            };
-          };
+          # `overlays.default` is not written here: flakeModules.easyOverlay
+          # builds it from `perSystem.overlayAttrs` below.
         };
 
         # Per-system outputs (packages, checks, devShell, formatter).
@@ -257,6 +266,7 @@
           {
             config,
             pkgs,
+            final,
             lib,
             ...
           }:
@@ -296,31 +306,16 @@
               kernelModules
               // apps
               // {
-                # `nix build` / `just build` with no attribute: the kernel is
-                # the headline artifact and the expensive one to cache.
-                default = kait2enKernel;
-                # The patched KaiT2en kernel (Fedora-matched base + SPI-HID ABI patch).
-                kernel = kait2enKernel;
-                # The same, on the 7.2 base kernel from nixpkgs-zfs, for ZFS
-                # (hardware.kait2en.zfs).
-                kernel-zfs = kait2enZfsKernel;
                 inherit audioUcmConf;
-                # amdgpu + the gpu-runtime-pm series (hardware.kait2en.gpuRuntimePm).
+                default = kait2enKernel;
+                kernel = kait2enKernel;
+                kernel-zfs = kait2enZfsKernel;
                 gpu-runtime-pm = pkgs.callPackage ./nix/pkgs/gpu-runtime-pm { kernel = kait2enKernel; };
-                # The same against the held-back 7.2 kernel, where the series
-                # resolves through patches/runtime/gpu-runtime-pm/7.2. This is
-                # the gate on those rebases: a ZFS host enables gpuRuntimePm
-                # too, and nothing else would catch an entry that stopped
-                # applying or compiling there.
-                gpu-runtime-pm-zfs = pkgs.callPackage ./nix/pkgs/gpu-runtime-pm {
-                  kernel = kait2enZfsKernel;
-                };
-                # brcmfmac + Broadcom Bluetooth with the wireless series (hardware.kait2en.wireless).
+                gpu-runtime-pm-zfs = pkgs.callPackage ./nix/pkgs/gpu-runtime-pm { kernel = kait2enZfsKernel; };
                 wireless = pkgs.callPackage ./nix/pkgs/wireless { kernel = kait2enKernel; };
-                # thunderbolt + the thunderbolt series (hardware.kait2en.thunderbolt).
                 thunderbolt = pkgs.callPackage ./nix/pkgs/thunderbolt { kernel = kait2enKernel; };
-                # i915 + drm_display_helper with the i915 series (hardware.kait2en.i915).
                 i915 = pkgs.callPackage ./nix/pkgs/i915 { kernel = kait2enKernel; };
+                t2sep-zfs = (pkgs.callPackage ./modules { kernel = kait2enZfsKernel; }).t2sep;
                 t2bce_audio-alsa-ucm-conf = audioUcmConf;
               };
           in
@@ -331,6 +326,51 @@
             # the overlay (`pkgs.kait2en.brcm-firmware`) or the
             # `hardware.kait2en.firmware` NixOS module.
             packages = onT2 allPackages;
+
+            # `overlays.default`, assembled by flakeModules.easyOverlay. Unlike
+            # `packages` this is *not* guarded by `onT2`: the overlay has to
+            # evaluate on every system in `systems`, and the attributes below
+            # are lazy, so a Mac only trips over the x86_64-only ones if it
+            # actually builds them.
+            #
+            # Everything here is built from `final`, not `pkgs` — easyOverlay
+            # binds `pkgs` to the overlay's "prev" and `final` to its result, so
+            # `final` is what composes with any other overlay the consumer has.
+            #
+            # Kernel *modules* need an explicit kernel, so they stay behind
+            # `kait2en.kernelModulesFor` rather than becoming attributes;
+            # `linux-apfs-rw` is the exception, because shadowing nixpkgs'
+            # attribute of that name is the whole point of it.
+            overlayAttrs = {
+              kait2en = (final.callPackage ./apps { }) // {
+                kernelModulesFor = kernel: final.callPackage ./modules { inherit kernel; };
+                # The ALSA UCM2 tree carrying the Apple T2 split-channel profiles
+                # (stock alsa-ucm-conf + our AppleT2 use cases); the t2bce-audio-dsp
+                # NixOS module points ALSA_CONFIG_UCM2 at it.
+                t2bce_audio-alsa-ucm-conf = final.callPackage ./nix/pkgs/t2bce_audio-alsa-ucm-conf { };
+                # The Fedora-matched base kernel + the SPI-HID ABI patch the T2
+                # HID modules need (see nix/pkgs/kernel for the selection policy).
+                # Applied directly (not callPackage) so the kernel's own chainable
+                # `.override` survives for linuxPackagesFor/boot.kernelPackages.
+                kernel = import ./nix/pkgs/kernel { pkgs = final; };
+                # Takes a macOS `version`, so `brcm-firmware` defaults to sonoma
+                # and `brcm-firmwareFor` lets you pick another
+                # (monterey/ventura/sonoma/tahoe).
+                brcm-firmwareFor = version: final.callPackage ./nix/pkgs/brcm-firmware { inherit version; };
+                brcm-firmware = final.callPackage ./nix/pkgs/brcm-firmware { version = "sonoma"; };
+              };
+
+              # nixpkgs' out-of-tree `apfs` module (upstream linux-apfs-rw) plus
+              # the T2 inline-AES read patch, so the hardware-encrypted internal
+              # macOS data volume mounts read-only. Identical in behaviour to
+              # the stock driver unless mounted `-o t2vek=,t2base=`, which is
+              # why it is exposed under the driver's own name instead of inside
+              # `kait2en`: anything that wants APFS should get the variant that
+              # can also read the encrypted volume. Defaults to the apfs of
+              # `pkgs.linuxPackages`; `.override { apfs = <other kernel's apfs>; }`
+              # rebinds it, which is what `hardware.kait2en.apfs.package` does.
+              linux-apfs-rw = final.callPackage ./third-party/linux-apfs-rw/package.nix { };
+            };
 
             # The complete build gate: every package (kernel included) plus the
             # per-profile NixOS toplevels. `nix flake check` therefore proves the

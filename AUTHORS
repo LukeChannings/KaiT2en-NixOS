@@ -4,6 +4,7 @@ André Eikmeyer <andre.eikmeyer@kait2en.org>
 
 Contributors
 
+Luke Channings <luke@channings.me>
 4f1sh3r <git@syn-flut.de>
 clanoftheducks
 Aditya Garg
@@ -14,6 +15,9 @@ Turann_
 The GPL-3.0-or-later userspace is mostly copyright André Eikmeyer. 4f1sh3r
 holds the copyright of his contributions, in particular large parts of the
 auto-installer, the macOS, test, CI and Fedora scripts, and his contributions
-to t2-fan-control and t2-smc-control. Every contributor keeps the copyright of
-their own contributions. Other components credit their own authors in their
+to t2-fan-control and t2-smc-control. Luke Channings holds the copyright of
+the SEP/APFS storage-interoperability work, in particular the t2sep AKS wire
+codec and tests, the t2-nvme crypto-read patches and UAPI header, the apfs-t2
+driver patch, the effaceable-storage reader, t2-apfs-decrypt, and t2-apfs-vek.
+Every contributor keeps the copyright of their own contributions. Other components credit their own authors in their
 files and directories, the git history has the full list of contributors.

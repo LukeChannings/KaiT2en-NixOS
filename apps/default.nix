@@ -32,6 +32,14 @@ in
   t2-power-indicator = callPackage ./t2-power-indicator/package.nix { };
   t2-dfr-creator = callPackage ./t2-dfr-creator/package.nix { };
 
+  # T2 ANS2 inline-AES crypto-read tracer (CLI, read-only). Needs the nvme
+  # patch patches/currently-testing/nvme-t2-ans2-crypto-read.
+  t2-apfs-decrypt = callPackage ./t2-apfs-decrypt/package.nix { };
+
+  # Per-boot warm-gated SEP-wrapped APFS VEK refresh (CLI). Driven by the
+  # kait2en-apfs-vek NixOS module's apfs-t2-vek.service oneshot.
+  t2-apfs-vek = callPackage ./t2-apfs-vek/package.nix { };
+
   # dsp/ (host-side PipeWire/WirePlumber speaker + mic DSP).
   t2-dsp = callPackage ../dsp/package.nix { };
 

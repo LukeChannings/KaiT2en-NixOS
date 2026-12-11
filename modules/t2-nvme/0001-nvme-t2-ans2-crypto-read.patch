@@ -1,0 +1,152 @@
+diff --git a/ioctl.c b/ioctl.c
+index 76596cb..a5e16f6 100644
+--- a/ioctl.c
++++ b/ioctl.c
+@@ -6,6 +6,7 @@
+ #include <linux/blk-integrity.h>
+ #include <linux/ptrace.h>	/* for force_successful_syscall_return */
+ #include <linux/nvme_ioctl.h>
++#include "nvme_t2_crypto.h"
+ #include <linux/io_uring/cmd.h>
+ #include "nvme.h"
+ 
+@@ -614,6 +615,74 @@ struct nvme_user_io32 {
+ #define NVME_IOCTL_SUBMIT_IO32	_IOW('N', 0x42, struct nvme_user_io32)
+ #endif /* COMPAT_FOR_U64_ALIGNMENT */
+ 
++/*
++ * Apple T2 ANS2 inline-AES crypto-read debug harness (KaiT2en). Read-only:
++ * only NVMe READ (0x02) is accepted. Userspace supplies the raw CDW13 crypto
++ * selector and the exact 64 bytes for the 128-byte SQE's extended region, so
++ * the on-wire encoding can be swept from userspace; flags bit0 dumps the SQE.
++ */
++static int nvme_crypto_io_cmd(struct nvme_ns *ns, void __user *argp)
++{
++	struct nvme_crypto_io io;
++	struct nvme_command c;
++	struct request *req;
++	struct bio *bio = NULL;
++	int ret;
++
++	if (!capable(CAP_SYS_ADMIN))
++		return -EACCES;
++	if (copy_from_user(&io, argp, sizeof(io)))
++		return -EFAULT;
++	if (io.opcode != nvme_cmd_read)		/* read-only path */
++		return -EINVAL;
++	if (io.ext_len > 64 || !io.data_len || io.data_len > (1u << 20))
++		return -EINVAL;
++
++	memset(&c, 0, sizeof(c));
++	c.rw.opcode = nvme_cmd_read;
++	c.rw.nsid   = cpu_to_le32(ns->head->ns_id);
++	c.rw.slba   = cpu_to_le64(io.slba);
++	c.rw.length = cpu_to_le16((__u16)io.nlb);	/* CDW12 NLB, 0-based */
++	c.rw.dsmgmt = cpu_to_le32(io.cdw13);		/* CDW13 raw */
++	c.rw.reftag = cpu_to_le32(io.cdw14);		/* CDW14 = AES-XTS tweak */
++
++	/*
++	 * CDW0 inline-crypto-enable flag. The flags byte is CDW0[15:8],
++	 * so flags bit2 = CDW0 bit10 (0x400) and flags bit3 = CDW0 bit11 (0x800).
++	 * macOS AppleNVMeRequest::BuildCommandReadStruct ORs (2-wrapped)*0x400
++	 * into CDW0, and apfs.efi's BlockIoCrypto producer (sub_6446) emits
++	 * CDW0=0x402 for a wrapped crypto read -> wrapped sets bit10, unwrapped
++	 * sets bit11. Without this bit the ANS2 ignores the inline key and does a
++	 * PLAIN read (observed no-op: exact ciphertext). Derive it from the
++	 * attached key length: 64B = wrapped, 32B = unwrapped.
++	 */
++	if (io.ext_len == 64)
++		c.rw.flags |= 0x04;	/* wrapped key: CDW0 |= 0x400 */
++	else if (io.ext_len == 32)
++		c.rw.flags |= 0x08;	/* unwrapped key: CDW0 |= 0x800 */
++
++	req = nvme_alloc_user_request(ns->queue, &c, 0, 0);
++	if (IS_ERR(req))
++		return PTR_ERR(req);
++	req->timeout = 0;
++	ret = nvme_map_user_request(req, io.addr, io.data_len, NULL, 0,
++				    NULL, 0);
++	if (ret)
++		goto out;
++	bio = req->bio;
++	if (io.ext_len) {
++		memcpy(nvme_req(req)->crypto_ext, io.ext, io.ext_len);
++		nvme_req(req)->crypto_klen = io.ext_len;
++		nvme_req(req)->crypto_dump = (io.flags & 1);
++	}
++	ret = nvme_execute_rq(req, false);
++	if (bio)
++		blk_rq_unmap_user(bio);
++out:
++	blk_mq_free_request(req);
++	return ret;
++}
++
+ static int nvme_ns_ioctl(struct nvme_ns *ns, unsigned int cmd,
+ 		void __user *argp, unsigned int flags, bool open_for_write)
+ {
+@@ -639,6 +708,8 @@ static int nvme_ns_ioctl(struct nvme_ns *ns, unsigned int cmd,
+ 	case NVME_IOCTL_IO64_CMD:
+ 		return nvme_user_cmd64(ns->ctrl, ns, argp, flags,
+ 				       open_for_write);
++	case NVME_IOCTL_CRYPTO_IO:
++		return nvme_crypto_io_cmd(ns, argp);
+ 	default:
+ 		return -ENOTTY;
+ 	}
+diff --git a/nvme.h b/nvme.h
+index 47e52a2..ef5583d 100644
+--- a/nvme.h
++++ b/nvme.h
+@@ -256,6 +256,15 @@ struct nvme_request {
+ 	unsigned long		start_time;
+ #endif
+ 	struct nvme_ctrl	*ctrl;
++	/*
++	 * Apple T2 ANS2 inline-AES crypto-read debug harness (KaiT2en).
++	 * crypto_klen bytes of crypto_ext are placed verbatim into the 128-byte
++	 * I/O SQE's second half (bytes 64..127); crypto_dump hex-dumps the wire
++	 * SQE to dmesg. See nvme_sq_copy_cmd() / nvme_crypto_io_cmd().
++	 */
++	u16			crypto_klen;
++	u8			crypto_dump;
++	u8			crypto_ext[64];
+ };
+ 
+ /*
+diff --git a/pci.c b/pci.c
+index 8c9826e..6fee152 100644
+--- a/pci.c
++++ b/pci.c
+@@ -736,8 +736,29 @@ static inline void nvme_write_sq_db(struct nvme_queue *nvmeq, bool write_sq)
+ static inline void nvme_sq_copy_cmd(struct nvme_queue *nvmeq,
+ 				    struct nvme_command *cmd)
+ {
+-	memcpy(nvmeq->sq_cmds + (nvmeq->sq_tail << nvmeq->sqes),
+-		absolute_pointer(cmd), sizeof(*cmd));
++	void *slot = nvmeq->sq_cmds + (nvmeq->sq_tail << nvmeq->sqes);
++
++	memcpy(slot, absolute_pointer(cmd), sizeof(*cmd));
++	/*
++	 * Apple T2 ANS2 (NVME_QUIRK_128_BYTES_SQES) 128-byte I/O SQEs: place
++	 * the caller-supplied extended region verbatim into bytes 64..127 and
++	 * optionally dump the on-wire SQE. Only touched when a request carries
++	 * an extended blob, so normal I/O is byte-for-byte unchanged.
++	 */
++	if (nvmeq->sqes > NVME_NVM_IOSQES) {
++		struct nvme_iod *iod = container_of(cmd, struct nvme_iod, cmd);
++
++		if (iod->req.crypto_klen) {
++			u8 *ext = slot + sizeof(*cmd);
++
++			memset(ext, 0, (1u << nvmeq->sqes) - sizeof(*cmd));
++			memcpy(ext, iod->req.crypto_ext, iod->req.crypto_klen);
++			if (iod->req.crypto_dump)
++				print_hex_dump(KERN_INFO, "t2nvme sqe: ",
++					DUMP_PREFIX_OFFSET, 16, 1, slot,
++					1u << nvmeq->sqes, false);
++		}
++	}
+ 	if (++nvmeq->sq_tail == nvmeq->q_depth)
+ 		nvmeq->sq_tail = 0;
+ }

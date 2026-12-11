@@ -5,3 +5,5 @@
 
 obj-$(CONFIG_APPLE_T2_BRIDGE)	+= apple-t2-bridge.o
 apple-t2-bridge-y		:= t2-bridge.o t2-bridge-dma.o t2-bridge-mailbox.o
+
+obj-$(CONFIG_APPLE_T2_EFFACEABLE)	+= apple-t2-effaceable.o
